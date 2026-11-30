@@ -160,7 +160,7 @@ def assign_labels_pelt(
     else:
         df_work = df
 
-    df_work = df_work.with_row_count("row_id")
+    df_work = df_work.with_row_index("row_id") if hasattr(df_work, "with_row_index") else df_work.with_row_count("row_id")
     out_parts = []
 
     for g in df_work.partition_by(list(group_cols), maintain_order=True):

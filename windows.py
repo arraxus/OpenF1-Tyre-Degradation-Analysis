@@ -5,14 +5,16 @@ from data_download import (
     get_car_data, get_laps, get_stints, get_pit
 )
 
-def build_fuel_correction(laps: pl.DataFrame) -> pl.DataFrame:
-    # Dodaje kolumny: fuel_mass i lap_time_corr
-    n_laps = laps.shape[0]
+def build_fuel_correction(laps: pl.DataFrame, total_race_laps: int | None = None) -> pl.DataFrame:
+    # Dodaje kolumny: fuel_mass_kg i lap_time_corr
+    # Zabezpieczenie przed DNF: jeśli kierowca odpadł wcześnie, bierzemy max(lap_number) lub min. 50 okrążeń
+    max_driver_lap = int(laps["lap_number"].max()) if laps.shape[0] > 0 else 50
+    n_laps = total_race_laps if total_race_laps is not None else max(max_driver_lap, 50)
     avg_consumption = FUEL_START_KG / max(n_laps, 1)
 
     laps = laps.with_columns([
         (FUEL_START_KG - pl.col("lap_number") * avg_consumption)
-          .clip(0, FUEL_START_KG)
+          .clip(0.0, FUEL_START_KG)
           .alias("fuel_mass_kg"),
     ])
     laps = laps.with_columns([

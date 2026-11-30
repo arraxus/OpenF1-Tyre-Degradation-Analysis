@@ -24,8 +24,8 @@ PIT_BUFFER_LAPS  = 1      # okrążenia bufor wokół pit-stopu
 CLIFF_THRESHOLD_PCT  = 1.5   # % spadku znorm. czasu → Stan 2
 RISK_THRESHOLD_PCT   = 0.5   # % spadku znorm. czasu → Stan 1
 # Parametry okien rolling
-BRAKE_ENERGY_WINDOW  = "60s" # okno rolling dla proxy temperatury
-SPEED_VAR_WINDOW     = "30s" # okno rolling dla wariancji prędkości
+BRAKE_ENERGY_WINDOW  = "60s" # okno rolling dla proxy temperatury, przy WINDOW_SEC = 10 odpowiada to 6 oknom
+SPEED_VAR_WINDOW     = "30s" # okno rolling dla wariancji prędkości, przy WINDOW_SEC = 10 odpowiada to 3 oknom
 LAG_STEPS            = 3     # ile kroków wstecz
 # Kolumny metadanych / kolumny do wykluczenia przy tworzeniu macierzy cech
 METADATA_EXCLUDE = {

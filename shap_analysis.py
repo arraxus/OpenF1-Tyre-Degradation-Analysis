@@ -59,7 +59,7 @@ def plot_shap_beeswarm(shap_values, X_sample, feature_cols,
         # Spróbuj przyciąć do wspólnego rozmiaru
         n_feat = min(sv.shape[1], X_sample.shape[1])
         sv = sv[:, :n_feat]
-        X_plot = X_sample.iloc[:, :n_feat]
+        X_plot = X_sample[:, :n_feat]
         feat_plot = feature_cols[:n_feat]
     else:
         X_plot = X_sample
@@ -586,9 +586,10 @@ if __name__ == "__main__":
     model_tel, f1_tel, tel_cols = experiment_no_lap_time(
         df, feature_cols, splits
     )
-    print(f"\n📊 F1-macro pełny model:           0.6822")
-    print(f"📊 F1-macro bez lap_time:          {f1_tel:.4f}")
-    print(f"📊 Różnica (koszt usunięcia):       {0.6822 - f1_tel:+.4f}")
+    f1_base = f1_score(y_test, xgb_model.predict(X_test), average="macro", zero_division=0)
+    print(f"\nF1-macro pełny model:           {f1_base:.4f}")
+    print(f"F1-macro bez lap_time:          {f1_tel:.4f}")
+    print(f"Różnica (koszt usunięcia):       {f1_tel - f1_base:+.4f}")
 
     # 4. LIVE FEED — stinty z clifem
     # Znajdź stinty gdzie wystąpił Stan 2
