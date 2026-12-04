@@ -1,30 +1,27 @@
 # OpenF1 Tyre Degradation Analysis
-Projekt analizuje zużycie opon i prognozuje ich przyszły stan oraz nagłe pogorszenia wydajności w warunkach wyścigowych Formuły 1. Zawiera proces pobierania danych, eksploracyjną analizę, ekstrakcję cech, trenowanie modeli oraz interpretację wyników (SHAP).
+Klasyfikacja stanu opon (Stan 0 / 1 / 2, gdzie 2 to "cliff") w wyścigach F1 2025 na podstawie telemetrii z OpenF1. Pobieranie danych, okna 10 s, cechy, etykiety PELT, modele (XGBoost + inne), kalibracja, SHAP i symulacja live feed.
 
-## Kolejność przeprowadzania analizy
-1. Konfiguracja parametrów w `config.py` (ścieżki, ustawienia pipeline, treningu)
-2. Spradzenie połączenia z API przez `data_download.py`
-3. Pobranie i przetworzenie danych + inżynieria cech: `pipeline_full.py`
-4. Analiza i interpretacja:
-   - Eksploracyjna analiza: `eda.py`
-   - Analiza cech: `features.py` (używane w pipeline)
-   - Trening/modelowanie: `models.py`
-   - SHAP/interpretacja: `shap_analysis.py`
+## Kolejność uruchamiania
+1. `config.py` - ścieżki i parametry (nic się nie odpala)
+2. `python data_download.py` - szybki test połączenia z API
+3. `python pipeline_full.py` - pobranie danych, okna, cechy, etykiety -> `data/processed/features_all.parquet`
+4. `python eda.py` - wykresy eksploracyjne
+5. `python models.py` - regresja logistyczna, MLP, drzewo, XGBoost + Optuna, kalibracja, ablacja, segmentacja kierowców (zapisuje `xgb_model.pkl` i `xgb_calibrated_model.pkl`)
+6. `python shap_analysis.py` - SHAP, porównanie kalibracji, ablacja bez `lap_time`, live feed (wymaga plików z kroku 5)
 
-## Struktura repozytorium
-- `config.py` - ustawienia i parametry pipeline
-- `data_download.py` - skrypty do pobierania i przygotowania surowych danych
-- `eda.py` - skrypty eksploracyjnej analizy danych i wizualizacji
-- `features.py` - generowanie cech / przetwarzanie szeregów czasowych
-- `models.py` - trenowanie i ocena modeli predykcyjnych
-- `pipeline_full.py` - skrypt orkiestrujący cały pipeline
-- `shap_analysis.py` - analiza interpretowalności modeli (SHAP)
-- `windows.py`, `rate_limiter.py` - pomocnicze moduły (okna czasowe, ograniczanie zapytań)
+## Pliki
+- `config.py` - stałe i ustawienia
+- `rate_limiter.py`, `data_download.py` - zapytania do OpenF1 z limitem i cache w `data/raw`
+- `windows.py` - korekta paliwowa, odrzucanie złych okrążeń, okna 10 s
+- `features.py` - cechy, lagi, etykiety (PELT)
+- `pipeline_full.py` - składa powyższe w jeden zbiór
+- `eda.py` - wykresy
+- `models.py` - modele i podział chronologiczny po wyścigach
+- `shap_analysis.py` - wyjaśnialność i live feed
 
 ## Wymagania
 - Python 3.13+
-- Biblioteki w `requirements.txt`
+- `pip install -r requirements.txt`
 
 ## Wyniki
-Model, wykresy i raporty są zapisywane lokalnie zgodnie z ustawieniami w `config.py`.
-
+Wykresy, modele i reguły drzewa trafiają do `data/processed`.
