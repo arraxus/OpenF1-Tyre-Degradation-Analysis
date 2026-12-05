@@ -9,6 +9,7 @@ from scipy.stats import kruskal, spearmanr
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV, calibration_curve
 from sklearn.cluster import AgglomerativeClustering
+from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (ConfusionMatrixDisplay, classification_report,
                              f1_score, silhouette_score)
@@ -91,6 +92,24 @@ def train_baselines(X, y, splits):
         print(classification_report(y_te, y_pred, target_names=NAMES, zero_division=0))
 
 
+def train_reference(X, y, splits, feature_cols):
+    # dolna granica: losowy klasyfikator oraz drzewo tylko na degradation_rate (z niego powstają etykiety PELT)
+    j = feature_cols.index("degradation_rate")
+    refs = {
+        "Losowy (uniform)": (lambda: DummyClassifier(strategy="uniform", random_state=RANDOM_STATE), None),
+        "Drzewo: tylko degradation_rate": (lambda: DecisionTreeClassifier(
+            max_depth=3, min_samples_leaf=50, class_weight="balanced", random_state=RANDOM_STATE), [j]),
+    }
+    for name, (make, cols) in refs.items():
+        f1s = []
+        for train_idx, test_idx in splits:
+            Xa = X if cols is None else X[:, cols]
+            Xa = np.nan_to_num(Xa, nan=0.0, posinf=0.0, neginf=0.0)
+            m = make().fit(Xa[train_idx], y[train_idx])
+            f1s.append(f1_score(y[test_idx], m.predict(Xa[test_idx]), average="macro", zero_division=0))
+        print(f"\n{name}: F1 = {np.mean(f1s):.3f} ± {np.std(f1s):.3f} (ostatni fold: {f1s[-1]:.3f})")
+
+
 def train_decision_tree(X, y, splits, feature_cols):
     f1s = []
     for train_idx, test_idx in splits:
@@ -116,15 +135,15 @@ def train_decision_tree(X, y, splits, feature_cols):
 
 def objective_xgb(trial, X, y, splits):
     params = {
-        "n_estimators":     trial.suggest_int("n_estimators", 100, 500),
-        "max_depth":        trial.suggest_int("max_depth", 3, 8),
-        "learning_rate":    trial.suggest_float("learning_rate", 0.01, 0.3, log=True),
+        "n_estimators":     trial.suggest_int("n_estimators", 100, 400),
+        "max_depth":        trial.suggest_int("max_depth", 2, 5),
+        "learning_rate":    trial.suggest_float("learning_rate", 0.01, 0.1, log=True),
         "subsample":        trial.suggest_float("subsample", 0.6, 1.0),
         "colsample_bytree": trial.suggest_float("colsample_bytree", 0.6, 1.0),
-        "min_child_weight": trial.suggest_int("min_child_weight", 1, 20),
+        "min_child_weight": trial.suggest_int("min_child_weight", 5, 50),
         "gamma":            trial.suggest_float("gamma", 0, 5),
         "reg_alpha":        trial.suggest_float("reg_alpha", 1e-4, 10, log=True),
-        "reg_lambda":       trial.suggest_float("reg_lambda", 1e-4, 10, log=True),
+        "reg_lambda":       trial.suggest_float("reg_lambda", 1, 50, log=True),
     }
     f1s = []
     for train_idx, test_idx in splits:
@@ -332,6 +351,7 @@ if __name__ == "__main__":
     splits = chronological_split(groups)
 
     train_baselines(X, y, splits)
+    train_reference(X, y, splits, feature_cols)
     train_decision_tree(X, y, splits, feature_cols)
     xgb_model, xgb_cal = train_xgboost(X, y, groups, splits, feature_cols)
     run_driver_segmentation(df, xgb_model, X, y, groups, splits)

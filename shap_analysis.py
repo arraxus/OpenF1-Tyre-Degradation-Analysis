@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import shap
 from sklearn.metrics import brier_score_loss, f1_score, log_loss
 from config import PROC, RANDOM_STATE
+from eda import stint_x
 from models import NAMES, prepare_data, chronological_split, run_ablation
 
 COLORS = ["#2ecc71", "#f39c12", "#e74c3c"]
@@ -99,6 +100,7 @@ def live_feed_simulation(model, df, feature_cols, session_key, driver, stint_num
 
     y_true = s["target"].to_numpy()
     age = s["tyre_life"].to_numpy()
+    x = stint_x(s)
     gp, compound = s["gp_name"][0], s["compound"][0]
     proba = model.predict_proba(s.select(feature_cols).to_numpy().astype(np.float32))
     pred = proba.argmax(1)
@@ -123,7 +125,7 @@ def live_feed_simulation(model, df, feature_cols, session_key, driver, stint_num
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 7), sharex=True,
                                    gridspec_kw={"height_ratios": [2, 1], "hspace": 0.05})
     for k, label in enumerate(["P(Stan 0)", "P(Stan 1)", "P(Stan 2 — cliff)"]):
-        ax1.plot(age, proba[:, k], color=COLORS[k], linewidth=2, label=label)
+        ax1.plot(x, proba[:, k], color=COLORS[k], linewidth=2, label=label)
     ax1.axhline(0.5, color="gray", linestyle="--", alpha=0.5)
     ax1.set_ylim(-0.05, 1.05)
     ax1.set_ylabel("Prawdopodobieństwo")
@@ -131,9 +133,10 @@ def live_feed_simulation(model, df, feature_cols, session_key, driver, stint_num
     ax1.set_title(f"Live Feed | {driver} | {gp} | stint {stint_number} | "
                   f"{compound} | session {session_key}", fontsize=11)
 
-    for a, p, t in zip(age, pred, y_true):
-        ax2.barh(0.3, 1, left=a - 0.5, color=COLORS[p], alpha=0.7, height=0.4)
-        ax2.barh(-0.3, 1, left=a - 0.5, color=COLORS[t], alpha=0.7, height=0.4)
+    w = 1 / max(np.bincount(age.astype(int)).max(), 1)  # szerokość jednego okna na osi okrążeń
+    for xi, p, t in zip(x, pred, y_true):
+        ax2.barh(0.3, w, left=xi, color=COLORS[p], alpha=0.7, height=0.4)
+        ax2.barh(-0.3, w, left=xi, color=COLORS[t], alpha=0.7, height=0.4)
     ax2.set_yticks([0.3, -0.3])
     ax2.set_yticklabels(["Predykcja", "Prawda"], fontsize=8)
     ax2.set_ylim(-0.7, 0.7)

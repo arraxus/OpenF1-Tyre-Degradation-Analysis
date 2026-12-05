@@ -13,6 +13,13 @@ PANELS = [
 ]
 
 
+def stint_x(s):
+    # kilka okien na jednym okrążeniu: x = wiek opony + pozycja okna w okrążeniu (s posortowane po ts)
+    return (s["tyre_life"] + pl.Series(
+        s.select(pl.int_range(pl.len()).over("tyre_life") / pl.len().over("tyre_life")).to_series())
+    ).to_numpy()
+
+
 def plot_stint(df, session_key, driver, stint):
     # przebieg jednego stintu, tło wg stanu (0 zielony, 1 żółty, 2 czerwony)
     s = df.filter(
@@ -24,7 +31,7 @@ def plot_stint(df, session_key, driver, stint):
         print("brak danych dla tego stintu")
         return
 
-    x = s["tyre_life"].to_numpy()
+    x = stint_x(s)
     labels = s["target"].to_numpy()
     gp, compound = s["gp_name"][0], s["compound"][0]
 
@@ -109,8 +116,8 @@ if __name__ == "__main__":
     from features import get_feature_columns
 
     df = pl.read_parquet(PROC / "features_all.parquet")
-    print("Załadowano:", df.shape)
-    print("Klasy:", df["target"].value_counts().sort("target"))
+    print(df.shape)
+    print(df["target"].value_counts().sort("target"))
 
     cols = get_feature_columns(df)
 
@@ -120,8 +127,11 @@ if __name__ == "__main__":
     print("Do usunięcia:", [c for c in upper if (upper[c] > 0.95).any()])
 
     # stinty z rozdziału 3.6
-    for sk, drv, stint in [(9839, "VER", 1), (9955, "BEA", 1)]:
-        plot_stint(df, sk, drv, stint)
+    # VER w Abu Zabi i najdłuższy stint z Austrii (pojedyncze stinty po filtrowaniu bywają za krótkie)
+    plot_stint(df, 9839, "VER", 1)
+    top = (df.filter(pl.col("session_key") == 9955).group_by("driver", "stint_number").len()
+             .sort("len", descending=True).row(0, named=True))
+    plot_stint(df, 9955, top["driver"], top["stint_number"])
     plot_class_distribution(df)
     plot_correlation_matrix(df, cols)
     plot_degradation_by_compound(df)

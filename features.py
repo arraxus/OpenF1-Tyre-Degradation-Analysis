@@ -33,8 +33,7 @@ def add_proxy_temperature(df):
 
 def add_lag_features(df):
     lag_cols = ["speed_mean", "speed_std", "brake_max", "wot_pct", "rpm_std",
-                "throttle_mean", "lap_time_norm_pct", "lap_time_quali_delta_pct",
-                "brake_energy_proxy"]
+                "throttle_mean", "lap_time_norm_pct", "lap_time_quali_delta_pct"]
     return df.with_columns([
         pl.col(c).shift(lag).over(G).alias(f"{c}_lag{lag}")
         for c in lag_cols for lag in range(1, LAG_STEPS + 1)
@@ -149,4 +148,6 @@ def build_feature_matrix(df):
 
 
 def get_feature_columns(df):
-    return [c for c in df.columns if c not in METADATA_EXCLUDE]
+    # lagi brake_energy_proxy odpadają (to już okno kroczące, lagi są prawie identyczne)
+    return [c for c in df.columns
+            if c not in METADATA_EXCLUDE and not c.startswith("brake_energy_proxy_lag")]
