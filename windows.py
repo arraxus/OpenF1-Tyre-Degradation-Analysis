@@ -72,9 +72,9 @@ def make_windows(car):
             pl.col("brake").std().alias("brake_std"),
             pl.col("drs").mean().alias("drs_pct"),
             pl.col("n_gear").mean().alias("gear_mean"),
-            pl.col("lap_number").mode().first().alias("lap_number"),
-            pl.col("stint_number").mode().first().alias("stint_number"),
-            pl.col("compound").mode().first().alias("compound"),
+            pl.col("lap_number").mode().min().alias("lap_number"),
+            pl.col("stint_number").mode().min().alias("stint_number"),
+            pl.col("compound").mode().sort().first().alias("compound"),
             pl.col("tyre_life").max().alias("tyre_life"),
             pl.len().alias("n_samples"),
         ])
