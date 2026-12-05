@@ -11,29 +11,29 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%S%.f+00:00"
 
 
 def get(endpoint, params, force=False):
-    # pobiera dane z API i cache'uje je w data/raw
+    # pobiera dane z API i cache'uje je w data/raw (przy błędzie zwraca [] i niczego nie zapisuje)
     key = "_".join([endpoint] + [f"{k}-{v}" for k, v in sorted(params.items())])
     cache = RAW / f"{key}.json"
     if cache.exists() and not force:
         return json.loads(cache.read_text())
 
-    _limiter.wait()
-    try:
-        r = requests.get(f"{BASE}/{endpoint}", params=params, timeout=30)
-        r.raise_for_status()
-        data = r.json()
+    for _ in range(5):
+        _limiter.wait()
+        try:
+            r = requests.get(f"{BASE}/{endpoint}", params=params, timeout=30)
+            if r.status_code == 429:
+                wait = int(r.headers.get("Retry-After", 60))
+                print(f"429, czekam {wait}s")
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            data = r.json()
+        except (requests.RequestException, ValueError) as e:
+            print(f"błąd {endpoint} {params}: {e}")
+            return []
         cache.write_text(json.dumps(data))
         return data
-    except requests.HTTPError as e:
-        if e.response.status_code == 429:
-            wait = int(e.response.headers.get("Retry-After", 60))
-            print(f"429, czekam {wait}s")
-            time.sleep(wait)
-            return get(endpoint, params, force=True)
-        raise
-    except requests.RequestException as e:
-        print(f"błąd {endpoint} {params}: {e}")
-        return []
+    return []
 
 
 def get_race_sessions(year=2025):
@@ -77,6 +77,8 @@ def get_quali_fastest_laps(location, year=2025):
 
 def get_drivers(session_key):
     data = get("drivers", {"session_key": session_key})
+    if not data:
+        return pl.DataFrame(schema={"driver_number": pl.Int64, "name_acronym": pl.Utf8, "team_name": pl.Utf8})
     return pl.DataFrame(data).select(["driver_number", "name_acronym", "team_name"])
 
 

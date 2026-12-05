@@ -7,7 +7,7 @@ Klasyfikacja stanu opon (Stan 0 / 1 / 2, gdzie 2 to "cliff") w wyścigach F1 202
 3. `python pipeline_full.py` - pobranie danych, okna, cechy, etykiety -> `data/processed/features_all.parquet`
 4. `python eda.py` - wykresy eksploracyjne
 5. `python models.py` - regresja logistyczna, MLP, drzewo, XGBoost + Optuna, kalibracja, ablacja, segmentacja kierowców (zapisuje `xgb_model.pkl` i `xgb_calibrated_model.pkl`)
-6. `python shap_analysis.py` - SHAP, porównanie kalibracji, ablacja bez `lap_time`, live feed (wymaga plików z kroku 5)
+6. `python shap_analysis.py` - SHAP, porównanie kalibracji, ablacja bez `lap_time` i `degradation_rate`, live feed na wyścigach spoza treningu (wymaga plików z kroku 5)
 
 ## Pliki
 - `config.py` - stałe i ustawienia

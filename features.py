@@ -9,7 +9,8 @@ G = ["session_key", "driver_number", "stint_number"]
 
 
 def add_lap_time_norm(df):
-    med = pl.col("lap_time_corr").median().over(G)
+    # mediana tylko z dotychczasowych okien stintu, bez danych z przyszłości
+    med = pl.col("lap_time_corr").rolling_median(window_size=10_000, min_samples=1).over(G)
     return df.with_columns(((pl.col("lap_time_corr") - med) / med * 100).alias("lap_time_norm_pct"))
 
 

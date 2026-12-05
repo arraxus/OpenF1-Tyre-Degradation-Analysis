@@ -1,8 +1,18 @@
 import polars as pl
-from data_download import get_race_sessions, get_drivers, get_race_control, get_quali_fastest_laps
+from data_download import get_race_sessions, get_drivers, get_laps, get_race_control, get_quali_fastest_laps
 from windows import process_driver
 from features import build_feature_matrix, get_feature_columns
 from config import PROC, TRACK_MAP, TARGET_GPS
+
+
+def race_length(session_key, driver_numbers):
+    # tyle okrążeń, ile zrobił kierowca z najdłuższym dystansem
+    n = 0
+    for dn in driver_numbers:
+        laps = get_laps(session_key, dn)
+        if not laps.is_empty():
+            n = max(n, laps["lap_number"].max())
+    return n
 
 
 def run_pipeline(year=2025):
@@ -28,10 +38,17 @@ def run_pipeline(year=2025):
         quali = get_quali_fastest_laps(s["location"], year)
         rc = get_race_control(sk)
 
-        for d in get_drivers(sk).iter_rows(named=True):
+        drivers = get_drivers(sk)
+        n_laps = race_length(sk, drivers["driver_number"])
+        if n_laps == 0:
+            print("  brak okrążeń, pomijam")
+            continue
+        print(f"  okrążeń: {n_laps}")
+
+        for d in drivers.iter_rows(named=True):
             dn, name = d["driver_number"], d["name_acronym"]
             try:
-                w = process_driver(sk, dn, rc)
+                w = process_driver(sk, dn, rc, n_laps)
                 if w.is_empty():
                     print(f"  {name}: brak danych")
                     continue

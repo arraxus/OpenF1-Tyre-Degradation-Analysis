@@ -4,10 +4,9 @@ from config import WINDOW_SEC, FUEL_START_KG, FUEL_LOSS_S, SC_BUFFER_LAPS, PIT_B
 from data_download import get_car_data, get_laps, get_stints, get_pit, TS_FORMAT
 
 
-def build_fuel_correction(laps, total_race_laps=None):
-    # przy DNF liczba okrążeń kierowcy zaniżałaby długość wyścigu, stąd minimum 50
-    n_laps = total_race_laps or max(laps["lap_number"].max(), 50)
-    burn = FUEL_START_KG / n_laps
+def build_fuel_correction(laps, total_race_laps):
+    # długość całego wyścigu, nie kierowcy (przy DNF byłaby za krótka)
+    burn = FUEL_START_KG / total_race_laps
     return laps.with_columns(
         (FUEL_START_KG - pl.col("lap_number") * burn).clip(0, FUEL_START_KG).alias("fuel_mass_kg")
     ).with_columns(
@@ -83,7 +82,7 @@ def make_windows(car):
     )
 
 
-def process_driver(session_key, driver_number, race_control, total_race_laps=None):
+def process_driver(session_key, driver_number, race_control, total_race_laps):
     car = get_car_data(session_key, driver_number)
     laps = get_laps(session_key, driver_number)
     stints = get_stints(session_key, driver_number)
