@@ -109,8 +109,8 @@ if __name__ == "__main__":
     from features import get_feature_columns
 
     df = pl.read_parquet(PROC / "features_all.parquet")
-    print(df.shape)
-    print(df["target"].value_counts().sort("target"))
+    print("Załadowano:", df.shape)
+    print("Klasy:", df["target"].value_counts().sort("target"))
 
     cols = get_feature_columns(df)
 
