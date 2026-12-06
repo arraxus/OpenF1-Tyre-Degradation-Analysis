@@ -10,25 +10,32 @@ BASE = "https://api.openf1.org/v1"
 API_RATE_LIMIT_PER_SECOND = 3
 API_RATE_LIMIT_PER_MINUTE = 30
 
-# okna i filtrowanie (windows.py)
-WINDOW_SEC = 10
+# okrążenia i filtrowanie (windows.py)
 FUEL_START_KG = 100.0
 FUEL_LOSS_S = 0.030       # s / kg paliwa
 SC_BUFFER_LAPS = 2
 PIT_BUFFER_LAPS = 1
+MIN_LAP_SAMPLES = 100     # okrążenie ~90 s * 3.7 Hz = ~330 próbek, mniej = dziura w telemetrii
+CORNER_SPEED_KMH = 150    # próbka poniżej tej prędkości = zakręt (proxy)
 
-# cechy i etykiety (features.py)
-CLIFF_THRESHOLD_PCT = 1.5  # stare progi, tylko do naiwnego etykietowania
-RISK_THRESHOLD_PCT = 0.5
-BRAKE_ENERGY_WINDOW = 6  # liczba okien, przy WINDOW_SEC = 10 to 60 s
-LAG_STEPS = 3
+# cechy i etykieta cliffa (features.py)
+ROLL_LAPS = 3             # okno średniej kroczącej cech stylu (przyczynowe, z bieżącym okrążeniem)
+START_LAPS = 3            # tyle pierwszych okrążeń stintu = punkt odniesienia stylu
+MIN_STINT_LAPS = 8        # krótsze stinty nie dostają etykiety cliffa
+CLIFF_SLOPE_JUMP = 0.15   # s/okr. - o tyle musi wzrosnąć nachylenie po załamaniu
+CLIFF_CONFIRM_LAPS = 3    # tyle okrążeń po załamaniu potwierdza trend
+CLIFF_MIN_SSE_GAIN = 0.20 # względny spadek SSE względem prostej bez załamania
+CLIFF_WARMUP_LAPS = 4     # pierwsze okrążenia stintu (rozgrzanie opony) poza dopasowaniem
+CLIFF_MIN_PRE_SLOPE = -0.02  # s/okr. - przed cliffem czas nie może wyraźnie maleć (inaczej to V, nie cliff)
+BASE_BEST_LAPS = 3        # baza stintu = mediana tylu najszybszych okrążeń
 METADATA_EXCLUDE = {
-    "ts", "date", "session_key", "driver_number", "stint_number",
-    "lap_number", "compound", "target", "lap_time_corr",
-    "fuel_mass_kg", "n_samples",
-    "location", "gp_name", "driver", "race_date", "quali_best_lap_s",
-    "gear_mean",  # korelacja ~1 z speed_mean (eda.py)
+    "session_key", "driver_number", "stint_number", "lap_number", "compound",
+    "lap_time_corr", "fuel_mass_kg", "n_samples", "location", "gp_name", "driver",
+    "race_date", "quali_best_lap_s", "stint_laps",
+    "excess_s", "cliff_age", "event", "laps_to_cliff", "in_cliff", "cliff_slope_jump",
+    "stint_last_age", "base_s",
 }
+FEATURES_FILE = PROC / "laps_features.parquet"
 
 # modele (models.py)
 N_SPLITS = 3

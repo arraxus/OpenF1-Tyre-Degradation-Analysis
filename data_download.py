@@ -128,14 +128,3 @@ def get_race_control(session_key):
     if "date" in df.columns:
         df = df.with_columns(pl.col("date").str.to_datetime(format=TS_FORMAT, strict=False).alias("ts"))
     return df
-
-
-if __name__ == "__main__":
-    # szybki test na pierwszym wyścigu
-    sessions = get_race_sessions(2025)
-    sk, loc = sessions["session_key"][0], sessions["location"][0]
-    drivers = get_drivers(sk)
-    dn = int(drivers["driver_number"][0])
-    print(sessions.head())
-    print(get_quali_fastest_laps(loc).sort("quali_best_lap_s").head(5))
-    print(get_car_data(sk, dn).shape, get_laps(sk, dn).shape)

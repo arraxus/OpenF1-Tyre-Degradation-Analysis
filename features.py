@@ -1,153 +1,99 @@
 import numpy as np
-import ruptures as rpt
 import polars as pl
-from scipy.signal import medfilt
-from config import (CLIFF_THRESHOLD_PCT, RISK_THRESHOLD_PCT, BRAKE_ENERGY_WINDOW,
-                    LAG_STEPS, METADATA_EXCLUDE)
+from config import (ROLL_LAPS, START_LAPS, MIN_STINT_LAPS, CLIFF_SLOPE_JUMP, CLIFF_CONFIRM_LAPS,
+                    CLIFF_MIN_SSE_GAIN, CLIFF_WARMUP_LAPS, CLIFF_MIN_PRE_SLOPE, BASE_BEST_LAPS, METADATA_EXCLUDE)
 
 G = ["session_key", "driver_number", "stint_number"]
+COMPOUNDS = {"SOFT": 0, "MEDIUM": 1, "HARD": 2}
+STYLE = ["speed_mean", "speed_std", "speed_max", "speed_p10", "corner_frac", "corner_speed",
+         "rpm_mean", "rpm_std", "throttle_mean", "throttle_std", "wot_pct", "part_throttle_pct",
+         "brake_pct", "brake_zones", "drs_pct", "gear_changes"]
 
 
-def add_lap_time_norm(df):
-    # mediana tylko z dotychczasowych okien stintu, bez danych z przyszłości
-    med = pl.col("lap_time_corr").rolling_median(window_size=10_000, min_samples=1).over(G)
-    return df.with_columns(((pl.col("lap_time_corr") - med) / med * 100).alias("lap_time_norm_pct"))
+def add_style_features(df):
+    # tylko przyczynowe: średnia krocząca z bieżącego i poprzednich okrążeń oraz odchylenie od pierwszych okrążeń stintu
+    idx = pl.int_range(pl.len()).over(G)
+    roll = [pl.col(c).rolling_mean(ROLL_LAPS, min_samples=1).over(G).alias(f"{c}_roll") for c in STYLE]
+    df = df.with_columns(roll)
+    delta = []
+    for c in STYLE:
+        start = pl.when(idx < START_LAPS).then(pl.col(c)).otherwise(None).mean().over(G)
+        delta.append(pl.when(idx >= START_LAPS - 1).then(pl.col(f"{c}_roll") - start)
+                     .otherwise(None).alias(f"{c}_dstart"))
+    return df.with_columns(delta)
 
 
-def add_quali_delta(df):
-    if "quali_best_lap_s" not in df.columns:
-        df = df.with_columns(pl.lit(None, pl.Float64).alias("quali_best_lap_s"))
-    return df.with_columns(
-        ((pl.col("lap_time_corr") - pl.col("quali_best_lap_s"))
-         / pl.col("quali_best_lap_s") * 100).alias("lap_time_quali_delta_pct")
-    )
+def fit_cliff(x, y, slope_jump=CLIFF_SLOPE_JUMP, confirm=CLIFF_CONFIRM_LAPS, min_gain=CLIFF_MIN_SSE_GAIN):
+    # regresja kawałkami (ciągła, jedno załamanie): y = a + b1*x + b2*max(x-k, 0), k = wiek opony przy załamaniu
+    # y wygładzone medianą z 3 okrążeń; pierwsze CLIFF_WARMUP_LAPS okrążeń stintu (rozgrzanie) poza dopasowaniem;
+    # cliff = przyspieszenie degradacji, więc przed załamaniem czas nie może wyraźnie maleć (b1 >= CLIFF_MIN_PRE_SLOPE)
+    ys = np.array([np.median(y[max(0, i - 1):i + 2]) for i in range(len(x))])[CLIFF_WARMUP_LAPS:]
+    x = x[CLIFF_WARMUP_LAPS:]
+    n = len(x)
+    if n < 3 + confirm + 1:
+        return dict(event=False, k=float("nan"), a=0.0, b1=0.0, b2=0.0, gain=0.0, ys=ys)
+    A = np.c_[np.ones(n), x]
+    sse0 = float(((ys - A @ np.linalg.lstsq(A, ys, rcond=None)[0]) ** 2).sum())
+    best = None
+    for j in range(3, n - confirm):
+        A = np.c_[np.ones(n), x, np.maximum(x - x[j], 0)]
+        beta = np.linalg.lstsq(A, ys, rcond=None)[0]
+        sse = float(((ys - A @ beta) ** 2).sum())
+        if best is None or sse < best[0]:
+            best = (sse, j, beta)
+    sse, j, (a, b1, b2) = best
+    gain = (sse0 - sse) / sse0 if sse0 > 1e-12 else 0.0
+    event = bool(b2 >= slope_jump and b1 >= CLIFF_MIN_PRE_SLOPE and b1 + b2 > 0 and gain >= min_gain)
+    return dict(event=event, k=float(x[j]), a=float(a), b1=float(b1), b2=float(b2), gain=gain, ys=ys)
 
 
-def add_proxy_temperature(df):
-    # brake_mean^2 uśrednione z ostatnich 6 okien (60 s)
-    return df.with_columns(
-        (pl.col("brake_mean") ** 2).rolling_mean(BRAKE_ENERGY_WINDOW).over(G)
-        .alias("brake_energy_proxy")
-    )
-
-
-def add_lag_features(df):
-    lag_cols = ["speed_mean", "speed_std", "brake_max", "wot_pct", "rpm_std",
-                "throttle_mean", "lap_time_norm_pct", "lap_time_quali_delta_pct"]
-    return df.with_columns([
-        pl.col(c).shift(lag).over(G).alias(f"{c}_lag{lag}")
-        for c in lag_cols for lag in range(1, LAG_STEPS + 1)
-    ])
-
-
-def add_rolling_stats(df):
-    norm = pl.col("lap_time_norm_pct")
-    quali = pl.col("lap_time_quali_delta_pct")
-    return df.with_columns([
-        (norm.rolling_mean(3) - norm.rolling_mean(6)).over(G).alias("degradation_rate"),
-        pl.col("brake_max").rolling_max(5).over(G).alias("brake_max_rolling"),
-        (quali.rolling_mean(3) - quali.rolling_mean(6)).over(G).alias("quali_delta_degradation_rate"),
-    ])
-
-
-def assign_labels(df):
-    # pierwsza wersja etykiet, sztywne progi (wyciek danych, patrz 3.5)
-    return df.with_columns(
-        pl.when(pl.col("lap_time_norm_pct") > CLIFF_THRESHOLD_PCT).then(2)
-        .when(
-            (pl.col("lap_time_norm_pct") > RISK_THRESHOLD_PCT)
-            | (pl.col("degradation_rate") > 0.3)
-            | (pl.col("brake_energy_proxy")
-               > pl.col("brake_energy_proxy").mean().over(G) * 1.5)
-        ).then(1)
-        .otherwise(0)
-        .cast(pl.Int8)
-        .alias("target")
-    )
-
-
-def assign_labels_pelt(df, signal_col="degradation_rate", n_bkps=2, model="rbf",
-                       min_size=3, smooth_window=3, min_mean_diff=0.35,
-                       min_relative_diff=1.3, max_cliff_frac=0.4, jump_threshold=0.5):
-    df = df.sort(G + ["ts"])
-    parts = []
-
-    for g in df.partition_by(G, maintain_order=True):
-        x = g[signal_col].cast(pl.Float64).to_numpy().copy()
-        n = len(x)
-
-        # braki z rolling window uzupełniam interpolacją
-        ok = np.isfinite(x)
-        x[~ok] = np.interp(np.flatnonzero(~ok), np.flatnonzero(ok), x[ok]) if ok.any() else 0.0
-        xs = medfilt(x, smooth_window)
-
-        # za krótki albo płaski stint, dzielę po równo na trzy części
-        if n < max(8, (n_bkps + 1) * min_size) or xs.std() < 1e-9:
-            pos = np.arange(n)
-            q1, q2 = np.quantile(pos, [1 / 3, 2 / 3]) if n > 2 else (0, 1)
-            parts.append(np.where(pos <= q1, 0, np.where(pos <= q2, 1, 2)))
+def label_stints(df, **kw):
+    # etykieta cliffa na poziomie stintu; stinty bez załamania są cenzurowane (event=False)
+    rows = []
+    for g in df.sort(G + ["tyre_life"]).partition_by(G, maintain_order=True):
+        x = g["tyre_life"].to_numpy().astype(float)
+        y = g["lap_time_corr"].to_numpy().astype(float)
+        if len(x) < MIN_STINT_LAPS:
             continue
+        f = fit_cliff(x, y, **kw)
+        base = float(np.median(np.sort(y)[:BASE_BEST_LAPS]))
+        rows.append({**{k: g[k][0] for k in G}, "stint_laps": len(x), "stint_last_age": int(x[-1]),
+                     "event": f["event"], "cliff_age": int(f["k"]) if f["event"] else None,
+                     "cliff_slope_jump": f["b2"], "base_s": base})
+    return pl.DataFrame(rows, schema_overrides={"cliff_age": pl.Int64})
 
-        algo = rpt.Pelt(model=model, min_size=min_size).fit(xs.reshape(-1, 1))
 
-        # szukam kary, która daje najbliżej n_bkps punktów zmiany
-        best, best_diff = [n], 10**9
-        for pen in np.logspace(-3, 2, 30) * max(xs.var(), 1e-6):
-            bkps = algo.predict(pen=float(pen))
-            diff = abs(len(bkps) - 1 - n_bkps)
-            if diff < best_diff:
-                best, best_diff = bkps, diff
-            if diff == 0:
-                break
+def add_labels(df, **kw):
+    # do każdego okrążenia: nadwyżka nad bazą stintu (zadanie a) i liczba okrążeń do cliffa (zadanie b)
+    lab = label_stints(df, **kw)
+    short = df.select(G).unique().height - lab.height
+    print(f"stinty z etykietą: {lab.height} (pominięto {short} za krótkich, < {MIN_STINT_LAPS} okrążeń), "
+          f"z cliffem: {lab['event'].sum()} ({100 * lab['event'].mean():.0f}%), reszta cenzurowana")
+    return (df.join(lab, on=G, how="inner")
+              .with_columns((pl.col("lap_time_corr") - pl.col("base_s")).alias("excess_s"),
+                            (pl.col("cliff_age") - pl.col("tyre_life")).alias("laps_to_cliff"),
+                            (pl.col("event") & (pl.col("tyre_life") >= pl.col("cliff_age"))).alias("in_cliff")))
 
-        seg_id = np.repeat(np.arange(len(best)), np.diff([0] + best))
-        means = np.array([xs[seg_id == s].mean() for s in range(len(best))])
 
-        # segmenty rangowane po średniej: najniższy -> 0, najwyższy -> 2
-        if len(best) == 1:
-            target = np.zeros(n, dtype=int)
-        else:
-            ranks = np.argsort(np.argsort(means))
-            target = (ranks / ranks.max() * 2).round().astype(int)[seg_id]
-
-        # segment z najwyższą średnią zostaje Stanem 2 tylko przy wyraźnym załamaniu
-        top = int(np.argmax(means))
-        if top > 0:
-            prev = means[top - 1]
-            big = (means[top] - prev >= min_mean_diff) or (prev == 0 and means[top] > 0) \
-                or (prev > 0 and means[top] / prev >= min_relative_diff)
-        else:
-            big = means[top] >= min_mean_diff
-        jump = np.abs(np.diff(xs)).max() >= jump_threshold
-        short = (seg_id == top).mean() <= max_cliff_frac
-
-        if not (big and (jump or short)):
-            target[(seg_id == top) & (target == 2)] = 1
-        parts.append(target)
-
-    return df.with_columns(pl.Series("target", np.concatenate(parts), dtype=pl.Int8))
+def cliff_sensitivity(df, jumps=(0.05, 0.10, 0.15, 0.20, 0.30)):
+    # ile stintów dostaje cliff i w jakim wieku przy różnych progach nachylenia
+    for s in jumps:
+        lab = label_stints(df, slope_jump=s)
+        ages = lab.filter(pl.col("event"))["cliff_age"]
+        print(f"próg {s:.2f} s/okr.: cliff w {lab['event'].sum()}/{lab.height} stintów, "
+              f"mediana wieku {ages.median() if len(ages) else None}")
 
 
 def build_feature_matrix(df):
-    df = df.sort(G + ["ts"])
-    df = add_lap_time_norm(df)
-    df = add_quali_delta(df)
-    df = add_proxy_temperature(df)
-    df = add_rolling_stats(df)
-    df = add_lag_features(df)
-    # df = assign_labels(df)
-    df = assign_labels_pelt(df)
-
-    # pierwsze okna stintu mają braki przez rolling i lagi
-    df = df.drop_nulls(subset=["lap_time_norm_pct", "brake_energy_proxy",
-                               "speed_mean_lag1", "brake_max_lag1", "target"])
-
-    filled = df["lap_time_quali_delta_pct"].drop_nulls().len()
-    print(f"quali_delta: {filled}/{df.height} okien ({100 * filled / df.height:.1f}%)")
-    return df
+    wet = df.filter(~pl.col("compound").is_in(list(COMPOUNDS)))
+    if wet.height:
+        print(f"odrzucono okrążeń na oponach innych niż SOFT/MEDIUM/HARD: {wet.height} "
+              f"({wet.group_by('compound').len().sort('compound').rows()}; GP: {sorted(wet['gp_name'].unique().to_list()) if 'gp_name' in wet.columns else '?'})")
+    df = df.filter(pl.col("compound").is_in(list(COMPOUNDS))).sort(G + ["tyre_life"])
+    df = df.with_columns(pl.col("compound").replace_strict(COMPOUNDS, return_dtype=pl.Int8).alias("compound_code"))
+    df = add_style_features(df)
+    return add_labels(df)
 
 
 def get_feature_columns(df):
-    # lagi brake_energy_proxy odpadają (to już okno kroczące, lagi są prawie identyczne)
-    return [c for c in df.columns
-            if c not in METADATA_EXCLUDE and not c.startswith("brake_energy_proxy_lag")]
+    return [c for c in df.columns if c not in METADATA_EXCLUDE]

@@ -1,8 +1,8 @@
 import polars as pl
-from data_download import get_race_sessions, get_drivers, get_laps, get_race_control, get_quali_fastest_laps
-from windows import process_driver
+from data_download import get_race_sessions, get_drivers, get_laps, get_race_control
+from windows import process_driver, DIAG
 from features import build_feature_matrix, get_feature_columns
-from config import PROC, TRACK_MAP, TARGET_GPS
+from config import PROC, FEATURES_FILE, TRACK_MAP, TARGET_GPS
 
 
 def race_length(session_key, driver_numbers):
@@ -13,6 +13,24 @@ def race_length(session_key, driver_numbers):
         if not laps.is_empty():
             n = max(n, laps["lap_number"].max())
     return n
+
+
+REASONS = ["out/in-lap", "pit +-buf", "SC/VSC +-buf", "żółta flaga +-buf", "telemetria < min", "bez stintu/czasu", "zostało"]
+
+
+def print_diagnostics(sessions):
+    # gdzie giną okrążenia: udział każdego powodu per GP (powody rozłączne, w kolejności priorytetu) + kierowcy bez danych
+    d = pl.DataFrame(DIAG, infer_schema_length=None).join(sessions.select("session_key", "gp_name"), on="session_key")
+    d = d.with_columns([pl.col(c).fill_null(0) for c in REASONS if c in d.columns])
+    d.write_csv(PROC / "diag_rejections.csv")
+    g = d.group_by("gp_name", maintain_order=True).agg(
+        pl.col("laps_api").sum().alias("okr_API"), *[pl.col(c).sum() for c in REASONS if c in d.columns])
+    g = g.with_columns([(100 * pl.col(c) / pl.col("okr_API")).round(1).alias(c) for c in REASONS if c in g.columns])
+    with pl.Config(tbl_rows=30, tbl_cols=20, tbl_width_chars=200):
+        print("\nDIAGNOSTYKA ODRZUCEŃ (% okrążeń z API):")
+        print(g)
+        print(d.filter(pl.col("status") != "ok").select("gp_name", "driver_number", "laps_api", "status"))
+    print(f"Zapisano: {PROC / 'diag_rejections.csv'}")
 
 
 def run_pipeline(year=2025):
@@ -30,14 +48,12 @@ def run_pipeline(year=2025):
     if missing:
         print(f"brakuje GP: {missing}")
 
-    all_windows = []
+    all_laps = []
     for s in sessions.iter_rows(named=True):
         sk = s["session_key"]
         print(f"\n{s['gp_name']} (session_key={sk})")
 
-        quali = get_quali_fastest_laps(s["location"], year)
         rc = get_race_control(sk)
-
         drivers = get_drivers(sk)
         n_laps = race_length(sk, drivers["driver_number"])
         if n_laps == 0:
@@ -52,31 +68,32 @@ def run_pipeline(year=2025):
                 if w.is_empty():
                     print(f"  {name}: brak danych")
                     continue
-                w = w.with_columns(
+                all_laps.append(w.with_columns(
                     pl.lit(s["location"]).alias("location"),
                     pl.lit(s["gp_name"]).alias("gp_name"),
                     pl.lit(name).alias("driver"),
                     pl.lit(s["race_date"]).alias("race_date"),
-                ).join(quali, on="driver_number", how="left")
-                all_windows.append(w)
-                print(f"  {name}: {w.height} okien")
+                ))
+                print(f"  {name}: {w.height} okrążeń")
             except Exception as e:
                 print(f"  {name}: błąd {e}")
 
-    if not all_windows:
+    print_diagnostics(sessions)
+
+    if not all_laps:
         print("brak danych")
         return None
 
-    raw = pl.concat(all_windows, how="diagonal")
-    print(f"\nOkna surowe: {raw.height}")
+    raw = pl.concat(all_laps, how="diagonal")
+    print(f"\nOkrążenia surowe: {raw.height}")
 
     features = build_feature_matrix(raw)
-    print(f"Po inżynierii cech: {features.height} okien, {len(get_feature_columns(features))} cech")
-    print(features.group_by("target").len().sort("target"))
+    print(f"Po inżynierii cech: {features.height} okrążeń, {len(get_feature_columns(features))} cech")
+    print(features.group_by("compound").agg(
+        pl.len().alias("okrążeń"), pl.col("event").mean().alias("odsetek_okr_ze_stintów_z_cliffem")).sort("compound"))
 
-    out = PROC / "features_all.parquet"
-    features.write_parquet(out)
-    print(f"Zapisano: {out}")
+    features.write_parquet(FEATURES_FILE)
+    print(f"Zapisano: {FEATURES_FILE}")
     return features
 
 
