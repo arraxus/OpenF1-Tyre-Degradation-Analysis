@@ -37,7 +37,7 @@ METADATA_EXCLUDE = {
     "lap_time_corr", "fuel_mass_kg", "n_samples", "location", "gp_name", "driver",
     "race_date", "quali_best_lap_s", "stint_laps",
     "excess_s", "cliff_age", "event", "laps_to_cliff", "in_cliff", "cliff_slope_jump",
-    "stint_last_age", "base_s",
+    "stint_last_age", "base_s", "ex_now",
 }
 FEATURES_FILE = PROC / "laps_features.parquet"
 

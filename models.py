@@ -6,7 +6,7 @@ import xgboost as xgb
 import optuna
 from sklearn.metrics import mean_absolute_error, r2_score
 from config import PROC, FEATURES_FILE, N_SPLITS, OPTUNA_TRIALS, RANDOM_STATE
-from features import STYLE, LAGS, G
+from features import STYLE, LAGS, G, add_lag_features
 
 warnings.filterwarnings("ignore")
 optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -20,12 +20,16 @@ XGB_FIXED = dict(objective="reg:absoluteerror", eval_metric="mae", random_state=
 # poza B, C i Babs, osobno tylko w zestawie diagnostycznym Bspeed (dowód w eda.py: stały dystans = speed_mean * czas)
 PACE_PROXY = ["speed_mean"]
 SETS = {"A": "wiek + mieszanka", "B": "A + telemetria względem startu stintu (dstart)",
+        "Bres": "A + telemetria z usuniętą informacją o tempie (diagnostyka: reszty względem ex_now)",
         "Babs": "A + telemetria absolutna (diagnostyka: identyfikuje tor)",
         "Bspeed": "B + speed_mean_dstart (diagnostyka: średnia prędkość = czas okrążenia)", "C": "B + opóźnione nadwyżki (t-1..t-3)"}
 
 
 def prepare(df):
     df = df.sort(["race_date", "driver_number", "stint_number", "tyre_life"])
+    if "ex_now" not in df.columns:  # parquet sprzed dodania ex_now: lagi i ex_now liczone ponownie (te same wzory)
+        print("laps_features.parquet bez ex_now: liczę lagi od nowa (można też powtórzyć pipeline_full.py)")
+        df = add_lag_features(df)
     return df, df["race_date"].to_numpy()
 
 
@@ -71,6 +75,19 @@ def build_sets(df, train_idx):
     A = ["tyre_life", "compound_code"]
     return {"A": A, "B": A + rel, "Bspeed": A + rel + [f"{c}_dstart" for c in PACE_PROXY],
             "Babs": A + absol + rel, "C": A + rel + LAGS}
+
+
+def residualize(df, cols, train_idx):
+    # reszty regresji liniowej cecha ~ ex_now (tempo okrążenia względem startu stintu); współczynniki tylko z treningu.
+    # Bres = A + reszty: ile telemetria niesie ponad tempo (nie do prognozy, bo ex_now zależy od celu)
+    ex = df["ex_now"].to_numpy().astype(float)
+    out = []
+    for c in cols:
+        v = df[c].to_numpy().astype(float)
+        m = train_idx[np.isfinite(ex[train_idx]) & np.isfinite(v[train_idx])]
+        b, a = np.polyfit(ex[m], v[m], 1)
+        out.append(pl.Series(c + "_res", v - (a + b * ex)))
+    return df.with_columns(out)
 
 
 def objective(trial, X, y, splits):
@@ -131,6 +148,9 @@ def run(df):
     train_idx, test_idx = splits[-1]
     y = df[TARGET].to_numpy().astype(np.float32)
     sets = build_sets(df, train_idx)
+    rel = [c for c in sets["B"] if c.endswith("_dstart")]
+    df = residualize(df, rel, train_idx)
+    sets["Bres"] = sets["A"] + [c + "_res" for c in rel]
     base_pred = np.full(len(test_idx), np.median(y[train_idx]))
 
     preds, models = {}, {}
@@ -147,7 +167,11 @@ def run(df):
         print(f"{k:<8}{mean_absolute_error(y_te, p):>9.3f}{ci(boot[k]['mae']):>20}"
               f"{r2_score(y_te, p):>9.3f}{ci(boot[k]['r2']):>20}")
     print("\nRÓŻNICE (MAE: ujemna = lepszy drugi zestaw; R2: dodatnia = lepszy drugi zestaw)")
-    for a, b, what in [("A", "B", "telemetria względna ponad wiek i mieszankę (B-A)"),
+    for a, b, what in [("stała", "B", "B ponad stałą (B-stała)"), ("stała", "C", "C ponad stałą (C-stała)"),
+                       ("stała", "Bres", "Bres ponad stałą (Bres-stała)"),
+                       ("A", "Bres", "telemetria bez informacji o tempie ponad A (Bres-A)"),
+                       ("B", "Bres", "usunięcie informacji o tempie z B (Bres-B)"),
+                       ("A", "B", "telemetria względna ponad wiek i mieszankę (B-A)"),
                        ("B", "Bspeed", "dodanie speed_mean_dstart do B (Bspeed-B)"),
                        ("A", "Babs", "telemetria absolutna ponad A (Babs-A)"),
                        ("B", "C", "opóźnione nadwyżki ponad telemetrię (C-B)"),

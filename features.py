@@ -33,7 +33,8 @@ def add_lag_features(df):
     idx = pl.int_range(pl.len()).over(G)
     ref = pl.when(idx < START_LAPS).then(pl.col("lap_time_corr")).otherwise(None).mean().over(G)
     ref = pl.when(idx >= START_LAPS).then(ref).otherwise(None)
-    return df.with_columns([(pl.col("lap_time_corr").shift(k).over(G) - ref).alias(f"ex_lag{k}") for k in (1, 2, 3)])
+    return df.with_columns([(pl.col("lap_time_corr").shift(k).over(G) - ref).alias(f"ex_lag{k}") for k in (1, 2, 3)]
+                           + [(pl.col("lap_time_corr") - ref).alias("ex_now")])  # ex_now: tylko do diagnostyki Bres
 
 
 def fit_cliff(x, y, slope_jump=CLIFF_SLOPE_JUMP, confirm=CLIFF_CONFIRM_LAPS, min_gain=CLIFF_MIN_SSE_GAIN):
