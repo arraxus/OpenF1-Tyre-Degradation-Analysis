@@ -13,8 +13,12 @@ API_RATE_LIMIT_PER_MINUTE = 30
 # okrążenia i filtrowanie (windows.py)
 FUEL_START_KG = 100.0
 FUEL_LOSS_S = 0.030       # s / kg paliwa
-SC_BUFFER_LAPS = 2
+SC_BUFFER_LAPS = 2        # okrążenia po końcu SC/VSC (restart)
+SC_PRE_LAPS = 1           # okrążenia przed komunikatem o wprowadzeniu SC/VSC
+YELLOW_MAX_S = 300        # żółta flaga bez CLEAR trwa najdłużej tyle sekund
 PIT_BUFFER_LAPS = 1
+RAIN_BUFFER_MIN = 20       # tyle minut po ostatniej próbce z deszczem tor uznaję za mokry
+DIST_TOL = 0.03           # okrążenie, którego dystans (speed_mean * czas) odbiega od mediany toru o > 3%, jest źle dopasowane
 MIN_LAP_SAMPLES = 100     # okrążenie ~90 s * 3.7 Hz = ~330 próbek, mniej = dziura w telemetrii
 CORNER_SPEED_KMH = 150    # próbka poniżej tej prędkości = zakręt (proxy)
 

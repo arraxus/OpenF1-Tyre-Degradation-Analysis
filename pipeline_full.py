@@ -1,6 +1,6 @@
 import polars as pl
 from data_download import get_race_sessions, get_drivers, get_laps, get_race_control
-from windows import process_driver, DIAG
+from windows import process_driver, sc_intervals, DIAG
 from features import build_feature_matrix, get_feature_columns
 from config import PROC, FEATURES_FILE, TRACK_MAP, TARGET_GPS
 
@@ -15,7 +15,7 @@ def race_length(session_key, driver_numbers):
     return n
 
 
-REASONS = ["out/in-lap", "pit +-buf", "SC/VSC +-buf", "żółta flaga +-buf", "telemetria < min", "bez stintu/czasu", "zostało"]
+REASONS = ["out/in-lap", "pit +-buf", "SC/VSC", "żółta flaga", "deszcz", "telemetria < min", "bez stintu/czasu", "zostało"]
 
 
 def print_diagnostics(sessions):
@@ -60,6 +60,10 @@ def run_pipeline(year=2025):
             print("  brak okrążeń, pomijam")
             continue
         print(f"  okrążeń: {n_laps}")
+        if not rc.is_empty() and "category" in rc.columns:
+            sc = rc.filter(pl.col("category").str.contains("(?i)safety"))
+            print(f"  SC/VSC: komunikaty {[(r['lap_number'], r.get('message')) for r in sc.iter_rows(named=True)][:10]}, "
+                  f"przedziały okrążeń {sc_intervals(rc)}")
 
         for d in drivers.iter_rows(named=True):
             dn, name = d["driver_number"], d["name_acronym"]

@@ -108,6 +108,14 @@ def get_pit(session_key, driver_number):
     return pl.DataFrame(data).sort("lap_number") if data else pl.DataFrame()
 
 
+def get_weather(session_key):
+    data = get("weather", {"session_key": session_key})
+    if not data:
+        return pl.DataFrame()
+    df = pl.DataFrame(data, infer_schema_length=None)
+    return df.with_columns(pl.col("date").str.to_datetime(format=TS_FORMAT, strict=False).alias("ts"))
+
+
 def get_race_control(session_key):
     # SC, VSC i żółte flagi; rekordy mają różne pola, więc ujednolicamy klucze
     data = get("race_control", {"session_key": session_key})

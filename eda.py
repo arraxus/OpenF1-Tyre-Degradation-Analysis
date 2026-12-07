@@ -1,8 +1,8 @@
 import numpy as np
 import polars as pl
 import matplotlib.pyplot as plt
-from config import PROC, FEATURES_FILE, CLIFF_WARMUP_LAPS
-from features import G, fit_cliff, cliff_sensitivity, get_feature_columns
+from config import PROC, FEATURES_FILE, CLIFF_WARMUP_LAPS, FUEL_LOSS_S
+from features import G, STYLE, fit_cliff, cliff_sensitivity, get_feature_columns
 
 
 def pick_stints(df, n_event=4, n_cens=2):
@@ -93,8 +93,13 @@ if __name__ == "__main__":
     plot_stint_labels(df, pick_stints(df))
     plot_cliff_age(df)
 
-    # korelacje cech (pary |r| > 0.95 do usunięcia)
-    cols = get_feature_columns(df)
-    corr = df.select(cols).to_pandas().corr().abs()
-    upper = corr.where(np.triu(np.ones(corr.shape), k=1).astype(bool))
-    print("Do usunięcia:", [c for c in upper if (upper[c] > 0.95).any()])
+    # czy speed_mean to czas okrążenia w przebraniu: dystans = speed_mean * czas powinien być stały na torze
+    dist = df.with_columns((pl.col("speed_mean") / 3.6 * (pl.col("lap_time_corr") + pl.col("fuel_mass_kg") * FUEL_LOSS_S) / 1000).alias("dist_km"))
+    print(dist.group_by("gp_name", maintain_order=True).agg(
+        pl.col("dist_km").median().round(2).alias("dystans_mediana_km"),
+        (100 * pl.col("dist_km").std() / pl.col("dist_km").mean()).round(2).alias("CV_%")))
+    # korelacja cech surowych z czasem okrążenia wewnątrz stintu (po odjęciu średniej stintu i toru), tylko opis
+    dm = df.with_columns([(pl.col(c) - pl.col(c).mean().over(G)).alias(c) for c in STYLE + ["lap_time_corr"]])
+    print("korelacja z czasem okrążenia wewnątrz stintu:",
+          {c: round(float(dm.select(pl.corr(c, "lap_time_corr")).item()), 2) for c in STYLE})
+    print("Korelacje cech: prune_correlated w models.py (tylko zbiór treningowy), lista w dropped_features.csv")

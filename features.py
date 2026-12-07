@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 from config import (ROLL_LAPS, START_LAPS, MIN_STINT_LAPS, CLIFF_SLOPE_JUMP, CLIFF_CONFIRM_LAPS,
-                    CLIFF_MIN_SSE_GAIN, CLIFF_WARMUP_LAPS, CLIFF_MIN_PRE_SLOPE, BASE_BEST_LAPS, METADATA_EXCLUDE)
+                    CLIFF_MIN_SSE_GAIN, CLIFF_WARMUP_LAPS, DIST_TOL, FUEL_LOSS_S, CLIFF_MIN_PRE_SLOPE, BASE_BEST_LAPS, METADATA_EXCLUDE)
 
 G = ["session_key", "driver_number", "stint_number"]
 COMPOUNDS = {"SOFT": 0, "MEDIUM": 1, "HARD": 2}
@@ -21,6 +21,19 @@ def add_style_features(df):
         delta.append(pl.when(idx >= START_LAPS - 1).then(pl.col(f"{c}_roll") - start)
                      .otherwise(None).alias(f"{c}_dstart"))
     return df.with_columns(delta)
+
+
+LAGS = ["ex_lag1", "ex_lag2", "ex_lag3"]
+
+
+def add_lag_features(df):
+    # przyczynowe opóźnione nadwyżki: czas okrążenia t-k minus średnia z pierwszych START_LAPS okrążeń stintu
+    # (nie używam excess_s, bo jego baza = najszybsze okrążenia stintu zależy od przyszłości; punkt odniesienia
+    # dostępny dopiero od okrążenia START_LAPS, żeby nie zawierał czasu bieżącego okrążenia = celu)
+    idx = pl.int_range(pl.len()).over(G)
+    ref = pl.when(idx < START_LAPS).then(pl.col("lap_time_corr")).otherwise(None).mean().over(G)
+    ref = pl.when(idx >= START_LAPS).then(ref).otherwise(None)
+    return df.with_columns([(pl.col("lap_time_corr").shift(k).over(G) - ref).alias(f"ex_lag{k}") for k in (1, 2, 3)])
 
 
 def fit_cliff(x, y, slope_jump=CLIFF_SLOPE_JUMP, confirm=CLIFF_CONFIRM_LAPS, min_gain=CLIFF_MIN_SSE_GAIN):
@@ -84,14 +97,27 @@ def cliff_sensitivity(df, jumps=(0.05, 0.10, 0.15, 0.20, 0.30)):
               f"mediana wieku {ages.median() if len(ages) else None}")
 
 
+def drop_misaligned(df):
+    # speed_mean * czas okrążenia = długość toru; odchylenie > DIST_TOL od mediany toru = telemetria nie pasuje do okrążenia
+    x = pl.col("speed_mean") * (pl.col("lap_time_corr") + pl.col("fuel_mass_kg") * FUEL_LOSS_S)
+    dev = (x / x.median().over("session_key") - 1).abs()
+    d = df.with_columns(dev.alias("_dev"))
+    bad = d.filter(pl.col("_dev") > DIST_TOL)
+    if bad.height:
+        print(f"odrzucono okrążeń z niedopasowaną telemetrią (dystans > {DIST_TOL:.0%} od mediany toru): {bad.height}, "
+              f"{bad.group_by('gp_name').len().sort('gp_name').rows()}")
+    return d.filter(pl.col("_dev") <= DIST_TOL).drop("_dev")
+
+
 def build_feature_matrix(df):
+    df = drop_misaligned(df)
     wet = df.filter(~pl.col("compound").is_in(list(COMPOUNDS)))
     if wet.height:
         print(f"odrzucono okrążeń na oponach innych niż SOFT/MEDIUM/HARD: {wet.height} "
               f"({wet.group_by('compound').len().sort('compound').rows()}; GP: {sorted(wet['gp_name'].unique().to_list()) if 'gp_name' in wet.columns else '?'})")
     df = df.filter(pl.col("compound").is_in(list(COMPOUNDS))).sort(G + ["tyre_life"])
     df = df.with_columns(pl.col("compound").replace_strict(COMPOUNDS, return_dtype=pl.Int8).alias("compound_code"))
-    df = add_style_features(df)
+    df = add_lag_features(add_style_features(df))
     return add_labels(df)
 
 

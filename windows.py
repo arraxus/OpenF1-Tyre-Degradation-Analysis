@@ -1,8 +1,9 @@
 import bisect
+from datetime import timedelta
 import polars as pl
 from config import (FUEL_START_KG, FUEL_LOSS_S, SC_BUFFER_LAPS, PIT_BUFFER_LAPS,
-                    MIN_LAP_SAMPLES, CORNER_SPEED_KMH)
-from data_download import get_car_data, get_laps, get_stints, get_pit, TS_FORMAT
+                    MIN_LAP_SAMPLES, CORNER_SPEED_KMH, SC_PRE_LAPS, YELLOW_MAX_S, RAIN_BUFFER_MIN)
+from data_download import get_car_data, get_laps, get_stints, get_pit, get_weather, TS_FORMAT
 
 
 def build_fuel_correction(laps, total_race_laps):
@@ -15,9 +16,78 @@ def build_fuel_correction(laps, total_race_laps):
     )
 
 
-def get_bad_laps(stints, race_control, pit):
+def sc_intervals(rc):
+    # SC/VSC jako przedziały okrążeń: od komunikatu "DEPLOYED" do "IN THIS LAP" (SC) / "ENDING" (VSC)
+    sc = rc.filter(pl.col("category").str.contains("(?i)safety")).sort("ts") if "category" in rc.columns else rc.clear()
+    out, start, last = [], None, None
+    for r in sc.iter_rows(named=True):
+        msg, lap = (r.get("message") or "").upper(), r.get("lap_number")
+        if lap is None:
+            continue
+        last = lap
+        if "DEPLOYED" in msg and start is None:
+            start = lap
+        elif ("IN THIS LAP" in msg or "ENDING" in msg) and start is not None:
+            out.append((start, lap))
+            start = None
+    if start is not None:
+        out.append((start, last))
+    return out
+
+
+def yellow_intervals(rc):
+    # żółte flagi jako przedziały czasu: od flagi do kolejnego CLEAR/GREEN tego samego sektora (max YELLOW_MAX_S)
+    if "flag" not in rc.columns:
+        return []
+    rc = rc.sort("ts")
+    ev = rc.select("ts", "flag", *[c for c in ("sector",) if c in rc.columns]).to_dicts()
+    out = []
+    for i, r in enumerate(ev):
+        if r["flag"] not in ("YELLOW", "DOUBLE YELLOW") or r["ts"] is None:
+            continue
+        end = r["ts"] + timedelta(seconds=YELLOW_MAX_S)
+        for q in ev[i + 1:]:
+            if q["ts"] is not None and q["ts"] >= end:
+                break
+            if q["flag"] in ("CLEAR", "GREEN") and q.get("sector") == r.get("sector"):
+                end = q["ts"]
+                break
+        out.append((r["ts"], end))
+    return out
+
+
+def lap_windows(laps):
+    # [start, end] każdego okrążenia w czasie; brak lap_duration -> do startu następnego okrążenia
+    d = laps.sort("lap_number").with_columns(
+        pl.col("date_start").str.to_datetime(format=TS_FORMAT, strict=False).alias("t0"))
+    t0, dur, nums = d["t0"].to_list(), d["lap_duration"].to_list(), d["lap_number"].to_list()
+    res = {}
+    for i, n in enumerate(nums):
+        if t0[i] is None:
+            continue
+        end = t0[i] + timedelta(seconds=dur[i]) if dur[i] is not None else (t0[i + 1] if i + 1 < len(nums) else None)
+        if end is not None:
+            res[n] = (t0[i], end)
+    return res
+
+
+def rain_intervals(weather):
+    # ciągi próbek z rainfall > 0 (przerwa > 3 min = nowy deszcz), każdy przedłużony o RAIN_BUFFER_MIN (tor schnie)
+    if weather.is_empty() or "rainfall" not in weather.columns:
+        return []
+    ts = weather.filter(pl.col("rainfall").cast(pl.Float64, strict=False) > 0).sort("ts")["ts"].drop_nulls().to_list()
+    out = []
+    for t in ts:
+        if out and t - out[-1][1] <= timedelta(minutes=3):
+            out[-1][1] = t
+        else:
+            out.append([t, t])
+    return [(a, b + timedelta(minutes=RAIN_BUFFER_MIN)) for a, b in out]
+
+
+def get_bad_laps(stints, race_control, pit, laps, weather):
     # numery okrążeń do odrzucenia, pogrupowane wg powodu (kolejność = priorytet przy liczeniu w diagnostyce)
-    why = {"out/in-lap": set(), "pit +-buf": set(), "SC/VSC +-buf": set(), "żółta flaga +-buf": set()}
+    why = {"out/in-lap": set(), "pit +-buf": set(), "SC/VSC": set(), "żółta flaga": set(), "deszcz": set()}
     for row in stints.iter_rows(named=True):
         why["out/in-lap"].update([row["lap_start"], row["lap_end"]])
 
@@ -26,11 +96,19 @@ def get_bad_laps(stints, race_control, pit):
             why["pit +-buf"].update(range(lap - PIT_BUFFER_LAPS, lap + PIT_BUFFER_LAPS + 1))
 
     if not race_control.is_empty():
-        for key, cond in [("SC/VSC +-buf", pl.col("flag").is_in(["SAFETY CAR", "VIRTUAL SAFETY CAR"])
-                           | pl.col("category").str.contains("(?i)safety")),
-                          ("żółta flaga +-buf", pl.col("flag") == "YELLOW")]:
-            for lap in race_control.filter(cond)["lap_number"].drop_nulls().to_list():
-                why[key].update(range(lap - SC_BUFFER_LAPS, lap + SC_BUFFER_LAPS + 1))
+        iv = sc_intervals(race_control)
+        for s, e in iv:
+            why["SC/VSC"].update(range(s - SC_PRE_LAPS, e + SC_BUFFER_LAPS + 1))
+        if not iv and "category" in race_control.columns:  # komunikaty SC są, ale nie dały się sparować: stara reguła
+            for lap in race_control.filter(pl.col("category").str.contains("(?i)safety"))["lap_number"].drop_nulls().to_list():
+                why["SC/VSC"].update(range(lap - SC_BUFFER_LAPS, lap + SC_BUFFER_LAPS + 1))
+        win = lap_windows(laps)
+        for y0, y1 in yellow_intervals(race_control):
+            why["żółta flaga"].update(n for n, (a, b) in win.items() if a < y1 and b > y0)
+
+    win = lap_windows(laps)
+    for r0, r1 in rain_intervals(weather):
+        why["deszcz"].update(n for n, (a, b) in win.items() if a < r1 and b > r0)
 
     for v in why.values():
         v.discard(None)
@@ -114,7 +192,7 @@ def process_driver(session_key, driver_number, race_control, total_race_laps):
             return pl.DataFrame()
 
     laps = build_fuel_correction(laps, total_race_laps).with_columns(pl.col("lap_number").cast(pl.Int32))
-    why = get_bad_laps(stints, race_control, pit)
+    why = get_bad_laps(stints, race_control, pit, laps, get_weather(session_key))
     left = set(laps["lap_number"].to_list())
     d["laps_api"] = len(left)
     for k, v in why.items():
