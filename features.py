@@ -37,6 +37,14 @@ def add_lag_features(df):
                            + [(pl.col("lap_time_corr") - ref).alias("ex_now")])  # ex_now: tylko do diagnostyki Bres
 
 
+def make_forecast_frame(df, h):
+    # prognoza: wiersz = okrążenie t (cechy znane po jego zakończeniu), cel = excess_s tego samego stintu w okrążeniu t+h
+    # (dokładnie h okrążeń wieku opony dalej; brak okrążenia t+h po filtrach = wiersz odpada)
+    nxt = df.select(G + ["tyre_life", "excess_s"]).with_columns((pl.col("tyre_life") - h).alias("tyre_life")) \
+            .rename({"excess_s": "target_f"})
+    return df.join(nxt, on=G + ["tyre_life"], how="inner")
+
+
 def fit_cliff(x, y, slope_jump=CLIFF_SLOPE_JUMP, confirm=CLIFF_CONFIRM_LAPS, min_gain=CLIFF_MIN_SSE_GAIN):
     # regresja kawałkami (ciągła, jedno załamanie): y = a + b1*x + b2*max(x-k, 0), k = wiek opony przy załamaniu
     # y wygładzone medianą z 3 okrążeń; pierwsze CLIFF_WARMUP_LAPS okrążeń stintu (rozgrzanie) poza dopasowaniem;

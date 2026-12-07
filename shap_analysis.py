@@ -4,31 +4,79 @@ import polars as pl
 import matplotlib.pyplot as plt
 import shap
 import xgboost as xgb
-from config import PROC, FEATURES_FILE
-from models import prepare, chronological_split, SETS
+from config import PROC, FEATURES_FILE, FORECAST_H_MAIN
+from features import G, make_forecast_frame
+from models import prepare, chronological_split, SORT
 
 
-def run_shap(df, name, cols, test_idx):
-    m = xgb.Booster()
-    m.load_model(PROC / f"xgb_{name}.json")
-    X = df[test_idx].select(cols).to_numpy().astype(np.float32)
-    sv = shap.TreeExplainer(m).shap_values(X)
+def load_booster(tag, name):
+    b = xgb.Booster()
+    b.load_model(PROC / f"xgb_{tag}_{name}.json")
+    return b
+
+
+def run_shap(df, tag, name, cols, te, title):
+    X = df[te].select(cols).to_numpy().astype(np.float32)
+    sv = shap.TreeExplainer(load_booster(tag, name)).shap_values(X)
     imp = np.abs(sv).mean(axis=0)
-    top = np.argsort(imp)[::-1][:12]
-    print(f"\nSHAP, zestaw {name} ({SETS[name]}), test; średnie |SHAP| [s]:")
-    for i in top:
-        print(f"  {cols[i]:<24}{imp[i]:.3f}")
+    print(f"\nSHAP, {title}, zestaw {name}, test; średnie |SHAP| [s] (top 12):")
+    for i in np.argsort(imp)[::-1][:12]:
+        print(f"  {cols[i]:<28}{imp[i]:.3f}")
     plt.figure(figsize=(9, 6))
     shap.summary_plot(sv, X, feature_names=cols, show=False, max_display=15)
-    plt.title(f"SHAP, zestaw {name} (cel: excess_s [s])")
+    plt.title(f"SHAP, {title}, zestaw {name}")
     plt.tight_layout()
-    plt.savefig(PROC / f"shap_{name}.png", dpi=150, bbox_inches="tight")
+    plt.savefig(PROC / f"shap_{tag}_{name}.png", dpi=150, bbox_inches="tight")
     plt.close()
 
 
+def live_feed(df, tag, cols, te, n_event=3, n_cens=2):
+    # jak w v5: prognoza okrążenie po okrążeniu dla stintów z wyścigów spoza treningu, jakby dane przychodziły na żywo
+    model = load_booster(tag, "PT")
+    test = df[te]
+    st = (test.group_by(G).agg(pl.len().alias("n"), pl.col("event").first(), pl.col("cliff_age").first(),
+                               pl.col("driver").first(), pl.col("gp_name").first(), pl.col("compound").first())
+              .sort("n", descending=True))
+    picks = st.filter(pl.col("event")).head(n_event).to_dicts() + st.filter(~pl.col("event")).head(n_cens).to_dicts()
+    h = int(tag.split("_h")[1])
+    for p in picks:
+        s = test.filter((pl.col("session_key") == p["session_key"]) & (pl.col("driver_number") == p["driver_number"])
+                        & (pl.col("stint_number") == p["stint_number"])).sort("tyre_life")
+        pred = model.predict(xgb.DMatrix(s.select(cols).to_numpy().astype(np.float32)))
+        age, y_f = s["tyre_life"].to_numpy(), s["target_f"].to_numpy()
+        err = np.abs(pred - y_f)
+        print(f"\nLIVE FEED: {p['driver']} | {p['gp_name']} | {p['compound']} | stint {p['stint_number']} | "
+              f"cliff: {p['cliff_age'] if p['event'] else 'brak (cenzurowany)'} | prognoza o {h} okr.")
+        print(f"{'wiek t':>7} | {'cel t+h':>8} | {'prognoza':>9} | {'błąd':>6}")
+        for a, t, q, e in zip(age, y_f, pred, err):
+            print(f"{a:>7} | {t:>8.2f} | {q:>9.2f} | {e:>6.2f}")
+        print(f"MAE stintu: {err.mean():.3f} s")
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.plot(age + h, y_f, "o-", ms=3, color="0.4", label=f"rzeczywista nadwyżka (wiek {h} okr. później)")
+        ax.plot(age + h, pred, "-", color="#1f77b4", lw=2, label=f"prognoza z okrążenia t (h={h})")
+        if p["event"]:
+            ax.axvline(p["cliff_age"], color="#d62728", ls="--", label=f"cliff, wiek {p['cliff_age']}")
+        ax.set(xlabel="Wiek opony [okrążenia]", ylabel="Nadwyżka czasu okrążenia [s]",
+               title=f"Live feed | {p['driver']} | {p['gp_name']} | {p['compound']} | stint {p['stint_number']}")
+        ax.legend(fontsize=8)
+        ax.grid(alpha=0.3)
+        plt.tight_layout()
+        out = PROC / f"livefeed_{p['gp_name'].replace(' ', '_')}_{p['driver']}_stint{p['stint_number']}.png"
+        plt.savefig(out, dpi=150)
+        plt.close()
+        print(f"Zapisano: {out}")
+
+
 if __name__ == "__main__":
-    df, groups = prepare(pl.read_parquet(FEATURES_FILE))
-    test_idx = chronological_split(groups)[-1][1]
     sets = json.load(open(PROC / "feature_sets.json"))
+    df, _ = prepare(pl.read_parquet(FEATURES_FILE))
+    te = chronological_split(df["race_date"].to_numpy())[-1][1]
     for name in ("B", "C"):
-        run_shap(df, name, sets[name], test_idx)
+        run_shap(df, "nowcast", name, sets["nowcast"][name], te, "zadanie bieżące")
+
+    tag = f"forecast_h{FORECAST_H_MAIN}"
+    dh = make_forecast_frame(df, FORECAST_H_MAIN).sort(SORT)
+    te_f = chronological_split(dh["race_date"].to_numpy(), quiet=True)[-1][1]
+    for name in ("T", "PT"):
+        run_shap(dh, tag, name, sets[tag][name], te_f, f"prognoza h={FORECAST_H_MAIN}")
+    live_feed(dh, tag, sets[tag]["PT"], te_f)

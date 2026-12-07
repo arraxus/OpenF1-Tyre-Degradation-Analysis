@@ -45,6 +45,8 @@ FEATURES_FILE = PROC / "laps_features.parquet"
 N_SPLITS = 3
 RANDOM_STATE = 42
 OPTUNA_TRIALS = 50
+FORECAST_HORIZONS = (1, 3, 5)  # prognoza nadwyżki czasu okrążenia o tyle okrążeń do przodu
+FORECAST_H_MAIN = 3           # horyzont używany w SHAP, segmentacji kierowców i live feed
 
 # wybrane wyścigi
 TRACK_MAP = {
