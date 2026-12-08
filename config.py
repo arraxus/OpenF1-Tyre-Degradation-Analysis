@@ -4,6 +4,8 @@ RAW = Path("data/raw")
 RAW.mkdir(parents=True, exist_ok=True)
 PROC = Path("data/processed")
 PROC.mkdir(parents=True, exist_ok=True)
+MODELS_DIR = PROC / "models"
+MODELS_DIR.mkdir(exist_ok=True)
 
 # api
 BASE = "https://api.openf1.org/v1"
@@ -21,6 +23,10 @@ RAIN_BUFFER_MIN = 20       # tyle minut po ostatniej próbce z deszczem tor uzna
 DIST_TOL = 0.03           # okrążenie, którego dystans (speed_mean * czas) odbiega od mediany toru o > 3%, jest źle dopasowane
 MIN_LAP_SAMPLES = 100     # okrążenie ~90 s * 3.7 Hz = ~330 próbek, mniej = dziura w telemetrii
 CORNER_SPEED_KMH = 150    # próbka poniżej tej prędkości = zakręt (proxy)
+
+GAP_CLIP_S = 10.0         # odstęp do poprzedzającego powyżej tylu sekund = czyste powietrze (obcinane)
+TRAFFIC_GAP_S = 1.0       # próbka z odstępem < tyle sekund = jazda w ruchu (brudne powietrze)
+WEATHER_TOL_MIN = 10      # najstarsza próbka pogody, jaką wolno przypisać okrążeniu (minuty)
 
 # cechy i etykieta cliffa (features.py)
 ROLL_LAPS = 3             # okno średniej kroczącej cech stylu (przyczynowe, z bieżącym okrążeniem)
@@ -47,6 +53,10 @@ RANDOM_STATE = 42
 OPTUNA_TRIALS = 50
 FORECAST_HORIZONS = (1, 3, 5)  # prognoza nadwyżki czasu okrążenia o tyle okrążeń do przodu
 FORECAST_H_MAIN = 3           # horyzont używany w SHAP, segmentacji kierowców i live feed
+
+# zadanie 3: ostrzeganie przed cliffem
+CLIFF_HORIZON = 5         # alarm = cliff w ciągu najbliższych tylu okrążeń
+CLIFF_MIN_POS = 10        # fold strojenia z mniejszą liczbą pozytywnych okrążeń w teście jest pomijany
 
 # wybrane wyścigi
 TRACK_MAP = {

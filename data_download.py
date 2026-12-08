@@ -116,6 +116,23 @@ def get_weather(session_key):
     return df.with_columns(pl.col("date").str.to_datetime(format=TS_FORMAT, strict=False).alias("ts"))
 
 
+def get_intervals(session_key, driver_number):
+    # odstęp do poprzedzającego [s]; pole bywa tekstem ("+1 LAP") lub puste -> null
+    data = get("intervals", {"session_key": session_key, "driver_number": driver_number})
+    if not data:
+        return pl.DataFrame()
+
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    df = pl.DataFrame({"date": [r.get("date") for r in data], "interval": [num(r.get("interval")) for r in data]},
+                      schema={"date": pl.Utf8, "interval": pl.Float64})
+    return df.with_columns(pl.col("date").str.to_datetime(format=TS_FORMAT, strict=False).alias("ts")).drop_nulls("ts").sort("ts")
+
+
 def get_race_control(session_key):
     # SC, VSC i żółte flagi; rekordy mają różne pola, więc ujednolicamy klucze
     data = get("race_control", {"session_key": session_key})

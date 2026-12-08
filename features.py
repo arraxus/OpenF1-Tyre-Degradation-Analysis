@@ -37,6 +37,26 @@ def add_lag_features(df):
                            + [(pl.col("lap_time_corr") - ref).alias("ex_now")])  # ex_now: tylko do diagnostyki Bres
 
 
+ENV = ["track_temp_dstart", "gap_ahead", "gap_ahead_roll", "traffic_frac", "traffic_roll"]
+
+
+def add_env_features(df):
+    # przyczynowe: zmiana temperatury toru od początku stintu oraz bieżący i uśredniony (3 okr.) ruch
+    idx = pl.int_range(pl.len()).over(G)
+    start = pl.when(idx < START_LAPS).then(pl.col("track_temp")).otherwise(None).mean().over(G)
+    roll = lambda c: pl.col(c).rolling_mean(ROLL_LAPS, min_samples=1).over(G)
+    return df.with_columns(
+        pl.when(idx >= START_LAPS - 1).then(pl.col("track_temp") - start).otherwise(None).alias("track_temp_dstart"),
+        roll("gap_ahead").alias("gap_ahead_roll"), roll("traffic_frac").alias("traffic_roll"))
+
+
+def make_cliff_frame(df, h):
+    # ostrzeganie: wiersz = okrążenie t przed cliffem; cel = 1, jeśli cliff przypada w okrążeniach t+1..t+h
+    # (okrążenia w cliffie i po nim odpadają; stinty cenzurowane i okrążenia daleko przed cliffem = 0)
+    return (df.filter(~pl.col("in_cliff"))
+              .with_columns(pl.col("laps_to_cliff").is_between(1, h).fill_null(False).cast(pl.Int8).alias("target_c")))
+
+
 def make_forecast_frame(df, h):
     # prognoza: wiersz = okrążenie t (cechy znane po jego zakończeniu), cel = excess_s tego samego stintu w okrążeniu t+h
     # (dokładnie h okrążeń wieku opony dalej; brak okrążenia t+h po filtrach = wiersz odpada)
@@ -127,6 +147,8 @@ def build_feature_matrix(df):
     df = df.filter(pl.col("compound").is_in(list(COMPOUNDS))).sort(G + ["tyre_life"])
     df = df.with_columns(pl.col("compound").replace_strict(COMPOUNDS, return_dtype=pl.Int8).alias("compound_code"))
     df = add_lag_features(add_style_features(df))
+    if "track_temp" in df.columns:
+        df = add_env_features(df)
     return add_labels(df)
 
 

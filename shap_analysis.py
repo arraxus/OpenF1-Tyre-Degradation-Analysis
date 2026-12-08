@@ -4,22 +4,22 @@ import polars as pl
 import matplotlib.pyplot as plt
 import shap
 import xgboost as xgb
-from config import PROC, FEATURES_FILE, FORECAST_H_MAIN
-from features import G, make_forecast_frame
+from config import PROC, MODELS_DIR, FEATURES_FILE, FORECAST_H_MAIN, CLIFF_HORIZON
+from features import G, make_forecast_frame, make_cliff_frame
 from models import prepare, chronological_split, SORT
 
 
 def load_booster(tag, name):
     b = xgb.Booster()
-    b.load_model(PROC / f"xgb_{tag}_{name}.json")
+    b.load_model(MODELS_DIR / f"xgb_{tag}_{name}.json")
     return b
 
 
-def run_shap(df, tag, name, cols, te, title):
+def run_shap(df, tag, name, cols, te, title, unit="s"):
     X = df[te].select(cols).to_numpy().astype(np.float32)
     sv = shap.TreeExplainer(load_booster(tag, name)).shap_values(X)
     imp = np.abs(sv).mean(axis=0)
-    print(f"\nSHAP, {title}, zestaw {name}, test; średnie |SHAP| [s] (top 12):")
+    print(f"\nSHAP, {title}, zestaw {name}, test; średnie |SHAP| [{unit}] (top 12):")
     for i in np.argsort(imp)[::-1][:12]:
         print(f"  {cols[i]:<28}{imp[i]:.3f}")
     plt.figure(figsize=(9, 6))
@@ -28,6 +28,36 @@ def run_shap(df, tag, name, cols, te, title):
     plt.tight_layout()
     plt.savefig(PROC / f"shap_{tag}_{name}.png", dpi=150, bbox_inches="tight")
     plt.close()
+
+
+def cliff_feed(df, tag, cols, te, n=4):
+    # prawdopodobieństwo alarmu okrążenie po okrążeniu dla stintów z cliffem (z wyścigów testowych); linia = rzeczywisty cliff
+    model, test = load_booster(tag, "PTWI"), df[te]
+    st = (test.filter(pl.col("event")).group_by(G).agg(pl.len().alias("n"), pl.col("driver").first(), pl.col("gp_name").first(),
+                                                       pl.col("compound").first(), pl.col("cliff_age").first())
+              .sort("n", descending=True).head(n).to_dicts())
+    if not st:
+        print("brak stintów z cliffem w teście")
+        return
+    fig, axes = plt.subplots(len(st), 1, figsize=(10, 2.6 * len(st)), squeeze=False)
+    for ax, p in zip(axes[:, 0], st):
+        s = test.filter((pl.col("session_key") == p["session_key"]) & (pl.col("driver_number") == p["driver_number"])
+                        & (pl.col("stint_number") == p["stint_number"])).sort("tyre_life")
+        pr = model.predict(xgb.DMatrix(s.select(cols).to_numpy().astype(np.float32)))
+        ax.plot(s["tyre_life"].to_numpy(), pr, "o-", ms=3, color="#1f77b4")
+        ax.axvline(p["cliff_age"], color="#d62728", ls="--")
+        ax.axvspan(p["cliff_age"] - CLIFF_HORIZON, p["cliff_age"], color="#d62728", alpha=0.1)
+        ax.set(ylim=(0, 1), ylabel="P(cliff za <= %d okr.)" % CLIFF_HORIZON,
+               title=f"{p['driver']} | {p['gp_name']} | {p['compound']} | stint {p['stint_number']} | cliff w wieku {p['cliff_age']}")
+        ax.grid(alpha=0.3)
+        print(f"CLIFF FEED {p['driver']} {p['gp_name']} stint {p['stint_number']}: cliff {p['cliff_age']}, "
+              f"max P w oknie ostrzeżenia {pr[(s['tyre_life'].to_numpy() >= p['cliff_age'] - CLIFF_HORIZON)].max():.2f}, "
+              f"max P wcześniej {pr[(s['tyre_life'].to_numpy() < p['cliff_age'] - CLIFF_HORIZON)].max() if (s['tyre_life'].to_numpy() < p['cliff_age'] - CLIFF_HORIZON).any() else float('nan'):.2f}")
+    axes[-1, 0].set_xlabel("Wiek opony [okrążenia]")
+    plt.tight_layout()
+    plt.savefig(PROC / f"cliff_feed_{tag}.png", dpi=150)
+    plt.close()
+    print(f"Zapisano: {PROC / f'cliff_feed_{tag}.png'}")
 
 
 def live_feed(df, tag, cols, te, n_event=3, n_cens=2):
@@ -68,15 +98,21 @@ def live_feed(df, tag, cols, te, n_event=3, n_cens=2):
 
 
 if __name__ == "__main__":
-    sets = json.load(open(PROC / "feature_sets.json"))
+    sets = json.load(open(MODELS_DIR / "feature_sets.json"))
     df, _ = prepare(pl.read_parquet(FEATURES_FILE))
     te = chronological_split(df["race_date"].to_numpy())[-1][1]
-    for name in ("B", "C"):
+    for name in ("B", "C", "CWI"):
         run_shap(df, "nowcast", name, sets["nowcast"][name], te, "zadanie bieżące")
 
     tag = f"forecast_h{FORECAST_H_MAIN}"
     dh = make_forecast_frame(df, FORECAST_H_MAIN).sort(SORT)
     te_f = chronological_split(dh["race_date"].to_numpy(), quiet=True)[-1][1]
-    for name in ("T", "PT"):
+    for name in ("T", "PT", "PTWI"):
         run_shap(dh, tag, name, sets[tag][name], te_f, f"prognoza h={FORECAST_H_MAIN}")
     live_feed(dh, tag, sets[tag]["PT"], te_f)
+
+    ctag = f"cliff_h{CLIFF_HORIZON}"
+    dc = make_cliff_frame(df, CLIFF_HORIZON).sort(SORT)
+    te_c = chronological_split(dc["race_date"].to_numpy(), quiet=True)[-1][1]
+    run_shap(dc, ctag, "PTWI", sets[ctag]["PTWI"], te_c, f"ostrzeganie przed cliffem (<= {CLIFF_HORIZON} okr.)", unit="log-odds")
+    cliff_feed(dc, ctag, sets[ctag]["PTWI"], te_c)

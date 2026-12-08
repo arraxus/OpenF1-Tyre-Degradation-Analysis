@@ -2,8 +2,9 @@ import bisect
 from datetime import timedelta
 import polars as pl
 from config import (FUEL_START_KG, FUEL_LOSS_S, SC_BUFFER_LAPS, PIT_BUFFER_LAPS,
-                    MIN_LAP_SAMPLES, CORNER_SPEED_KMH, SC_PRE_LAPS, YELLOW_MAX_S, RAIN_BUFFER_MIN)
-from data_download import get_car_data, get_laps, get_stints, get_pit, get_weather, TS_FORMAT
+                    MIN_LAP_SAMPLES, CORNER_SPEED_KMH, SC_PRE_LAPS, YELLOW_MAX_S, RAIN_BUFFER_MIN,
+                    GAP_CLIP_S, TRAFFIC_GAP_S, WEATHER_TOL_MIN)
+from data_download import get_car_data, get_laps, get_stints, get_pit, get_weather, get_intervals, TS_FORMAT
 
 
 def build_fuel_correction(laps, total_race_laps):
@@ -176,6 +177,27 @@ def make_laps(car):
     )
 
 
+def lap_environment(session_key, driver_number, laps, weather):
+    # otoczenie okrążenia: temperatura toru = ostatnia próbka pogody przed końcem okrążenia (przyczynowo),
+    # ruch = mediana odstępu do poprzedzającego i udział próbek z odstępem < TRAFFIC_GAP_S (null = brak poprzedzającego/zdublowany)
+    win = lap_windows(laps)
+    base = pl.DataFrame({"lap_number": list(win), "t1": [v[1] for v in win.values()]},
+                        schema={"lap_number": pl.Int32, "t1": pl.Datetime("us")}).sort("t1")
+    if not weather.is_empty() and "track_temperature" in weather.columns:
+        wt = weather.select("ts", pl.col("track_temperature").cast(pl.Float64, strict=False).alias("track_temp")).drop_nulls("ts").sort("ts")
+        base = base.join_asof(wt, left_on="t1", right_on="ts", strategy="backward", tolerance=timedelta(minutes=WEATHER_TOL_MIN))
+    else:
+        base = base.with_columns(pl.lit(None, dtype=pl.Float64).alias("track_temp"))
+    iv = get_intervals(session_key, driver_number)
+    if iv.is_empty():
+        gap = pl.DataFrame(schema={"lap_number": pl.Int32, "gap_ahead": pl.Float64, "traffic_frac": pl.Float64})
+    else:
+        gap = (assign_lap_to_samples(iv, laps).drop_nulls("lap_number").group_by("lap_number").agg(
+            pl.col("interval").median().clip(upper_bound=GAP_CLIP_S).alias("gap_ahead"),
+            (pl.col("interval") < TRAFFIC_GAP_S).mean().alias("traffic_frac")))
+    return base.select("lap_number", "track_temp").join(gap, on="lap_number", how="left")
+
+
 DIAG = []  # jeden wiersz na kierowcę i wyścig: ile okrążeń odpadło i dlaczego
 
 
@@ -192,7 +214,9 @@ def process_driver(session_key, driver_number, race_control, total_race_laps):
             return pl.DataFrame()
 
     laps = build_fuel_correction(laps, total_race_laps).with_columns(pl.col("lap_number").cast(pl.Int32))
-    why = get_bad_laps(stints, race_control, pit, laps, get_weather(session_key))
+    weather = get_weather(session_key)
+    why = get_bad_laps(stints, race_control, pit, laps, weather)
+    env = lap_environment(session_key, driver_number, laps, weather)
     left = set(laps["lap_number"].to_list())
     d["laps_api"] = len(left)
     for k, v in why.items():
@@ -212,6 +236,7 @@ def process_driver(session_key, driver_number, race_control, total_race_laps):
         tel
         .join(stint_info(stints, laps["lap_number"].max()), on="lap_number", how="inner")
         .join(laps.select("lap_number", "lap_time_corr", "fuel_mass_kg"), on="lap_number", how="inner")
+        .join(env, on="lap_number", how="left")
         .drop_nulls("lap_time_corr")
     )
     d["bez stintu/czasu"] = len(left & set(tel["lap_number"].to_list())) - out.height

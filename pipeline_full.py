@@ -91,6 +91,13 @@ def run_pipeline(year=2025):
     raw = pl.concat(all_laps, how="diagonal")
     print(f"\nOkrążenia surowe: {raw.height}")
 
+    cov = raw.group_by("gp_name", maintain_order=True).agg(
+        (100 * pl.col("track_temp").is_null().mean()).round(1).alias("brak_temp_toru_%"),
+        (100 * pl.col("gap_ahead").is_null().mean()).round(1).alias("brak_odstepu_%"))
+    print("\nBRAKI cech otoczenia (% okrążeń po filtrach):")
+    with pl.Config(tbl_rows=30, tbl_width_chars=200):
+        print(cov)
+
     features = build_feature_matrix(raw)
     print(f"Po inżynierii cech: {features.height} okrążeń, {len(get_feature_columns(features))} cech")
     print(features.group_by("compound").agg(

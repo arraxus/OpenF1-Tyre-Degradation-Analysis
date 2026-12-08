@@ -102,4 +102,9 @@ if __name__ == "__main__":
     dm = df.with_columns([(pl.col(c) - pl.col(c).mean().over(G)).alias(c) for c in STYLE + ["lap_time_corr"]])
     print("korelacja z czasem okrążenia wewnątrz stintu:",
           {c: round(float(dm.select(pl.corr(c, "lap_time_corr")).item()), 2) for c in STYLE})
+    env = ["track_temp", "gap_ahead", "traffic_frac"]
+    de = df.select(G + env + ["lap_time_corr"]).drop_nulls().with_columns(
+        [(pl.col(c) - pl.col(c).mean().over(G)).alias(c) for c in env + ["lap_time_corr"]])
+    print(f"korelacja cech otoczenia z czasem okrążenia wewnątrz stintu (n={de.height}):",
+          {c: round(float(de.select(pl.corr(c, "lap_time_corr")).item()), 2) for c in env})
     print("Korelacje cech: prune_correlated w models.py (tylko zbiór treningowy), lista w dropped_features.csv")

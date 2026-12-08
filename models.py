@@ -8,15 +8,16 @@ import optuna
 from scipy.stats import kruskal
 from sklearn.cluster import AgglomerativeClustering
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import Ridge
-from sklearn.metrics import mean_absolute_error, r2_score, silhouette_score
+from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.metrics import (average_precision_score, brier_score_loss, mean_absolute_error, precision_recall_curve,
+                             r2_score, roc_auc_score, silhouette_score)
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.tree import DecisionTreeRegressor, export_text, plot_tree
-from config import (PROC, FEATURES_FILE, N_SPLITS, OPTUNA_TRIALS, RANDOM_STATE, FORECAST_HORIZONS,
-                    FORECAST_H_MAIN, CLIFF_WARMUP_LAPS)
-from features import STYLE, LAGS, G, add_lag_features, make_forecast_frame
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor, export_text, plot_tree
+from config import (PROC, MODELS_DIR, FEATURES_FILE, N_SPLITS, OPTUNA_TRIALS, RANDOM_STATE, FORECAST_HORIZONS,
+                    FORECAST_H_MAIN, CLIFF_WARMUP_LAPS, CLIFF_HORIZON, CLIFF_MIN_POS)
+from features import STYLE, ENV, LAGS, G, add_lag_features, make_forecast_frame, make_cliff_frame
 
 warnings.filterwarnings("ignore")
 optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -36,18 +37,27 @@ SETS_NOW = {
     "Bspeed": "B + speed_mean_dstart (diagnostyka: średnia prędkość = czas okrążenia)",
     "Babs": "A + telemetria absolutna (diagnostyka: identyfikuje tor)",
     "Bres": "A + telemetria bez informacji o tempie (diagnostyka: reszty względem ex_now)",
+    "CW": "C + temperatura toru (zmiana od startu stintu)",
+    "CI": "C + ruch (odstęp do poprzedzającego)",
+    "CWI": "C + temperatura toru + ruch",
 }
 SETS_FC = {
     "A": "wiek + mieszanka",
     "T": "A + telemetria okrążenia t (dstart)",
     "P": "A + nadwyżki okrążeń t, t-1..t-3 (ostatnie tempo)",
     "PT": "P + telemetria okrążenia t (dstart)",
+    "PTW": "PT + temperatura toru (zmiana od startu stintu)",
+    "PTI": "PT + ruch (odstęp do poprzedzającego)",
+    "PTWI": "PT + temperatura toru + ruch",
 }
+SETS_CLIFF = ("A", "P", "PT", "PTWI")
 RESULTS, DIFFS = [], []
 
 
 def prepare(df):
     df = df.sort(SORT)
+    if "track_temp_dstart" not in df.columns:
+        raise SystemExit("laps_features.parquet bez cech otoczenia (track_temp, intervals): uruchom ponownie pipeline_full.py")
     if "ex_now" not in df.columns:  # parquet sprzed dodania ex_now: lagi i ex_now liczone ponownie (te same wzory)
         print("laps_features.parquet bez ex_now: liczę lagi od nowa (można też powtórzyć pipeline_full.py)")
         df = add_lag_features(df)
@@ -71,7 +81,7 @@ def chronological_split(groups, n_splits=N_SPLITS, quiet=False):
     return splits
 
 
-def prune_correlated(df_train, cols, fname):
+def prune_correlated(df_train, cols, fname, what="Telemetria"):
     # |r| > CORR_LIMIT liczone TYLKO na zbiorze treningowym; z pary zostaje cecha wcześniejsza w kolejności `cols`
     corr = df_train.select(cols).to_pandas().corr().abs()
     kept, dropped = [], []
@@ -82,7 +92,7 @@ def prune_correlated(df_train, cols, fname):
         else:
             dropped.append((c, hit, float(corr.loc[c, hit])))
     pl.DataFrame(dropped, schema=["cecha", "skorelowana_z", "r"], orient="row").write_csv(PROC / fname)
-    print(f"Telemetria: {len(cols)} cech kandydatów, odpada {len(dropped)} (|r| > {CORR_LIMIT}, tylko trening): "
+    print(f"{what}: {len(cols)} cech kandydatów, odpada {len(dropped)} (|r| > {CORR_LIMIT}, tylko trening): "
           f"{[d[0] for d in dropped]} -> {PROC / fname}")
     return kept
 
@@ -100,21 +110,31 @@ def residualize(df, cols, train_idx):
     return df.with_columns(out)
 
 
+def env_sets(df, train_idx, tag):
+    # temperatura toru (1 cecha) i ruch (cechy odstępu; skorelowane odpadają, liczone tylko na treningu)
+    return ["track_temp_dstart"], prune_correlated(df[train_idx], ENV[1:], f"dropped_features_env_{tag}.csv", "Ruch")
+
+
 def sets_nowcast(df, train_idx):
     ok = [c for c in STYLE if c not in PACE_PROXY]
     rel = prune_correlated(df[train_idx], [f"{c}_dstart" for c in ok], "dropped_features_nowcast.csv")
     absol = [f"{c}{s}" for s in ("", "_roll") for c in ok]
     A = ["tyre_life", "compound_code"]
     df = residualize(df, rel, train_idx)
-    return df, {"A": A, "B": A + rel, "C": A + rel + LAGS, "Bspeed": A + rel + ["speed_mean_dstart"],
-                "Babs": A + absol + rel, "Bres": A + [c + "_res" for c in rel]}
+    W, I = env_sets(df, train_idx, "nowcast")
+    C = A + rel + LAGS
+    return df, {"A": A, "B": A + rel, "C": C, "Bspeed": A + rel + ["speed_mean_dstart"],
+                "Babs": A + absol + rel, "Bres": A + [c + "_res" for c in rel],
+                "CW": C + W, "CI": C + I, "CWI": C + W + I}
 
 
 def sets_forecast(df, train_idx, tag):
     rel = prune_correlated(df[train_idx], [f"{c}_dstart" for c in STYLE], f"dropped_features_{tag}.csv")
     A = ["tyre_life", "compound_code"]
     P = A + ["ex_now"] + LAGS
-    return {"A": A, "T": A + rel, "P": P, "PT": P + rel}
+    W, I = env_sets(df, train_idx, tag)
+    PT = P + rel
+    return {"A": A, "T": A + rel, "P": P, "PT": PT, "PTW": PT + W, "PTI": PT + I, "PTWI": PT + W + I}
 
 
 def objective(trial, X, y, splits):
@@ -170,28 +190,32 @@ def export_tree(X_tr, y_tr, cols, tag):
     plt.close()
 
 
-def boot(df_te, y_te, preds):
+def boot(df_te, y_te, preds, metrics=None):
     # bootstrap po stintach (okrążenia jednego stintu są zależne); różnice liczone na tych samych próbach
     codes = df_te.select(pl.struct(G).rank("dense")).to_series().to_numpy() - 1
     order = np.argsort(codes, kind="stable")
     bounds = np.r_[0, np.cumsum(np.bincount(codes))]
     rng = np.random.default_rng(RANDOM_STATE)
     n = len(bounds) - 1
-    res = {k: {"mae": [], "r2": []} for k in preds}
+    metrics = metrics or {"mae": mean_absolute_error, "r2": r2_score}
+    res = {k: {m: [] for m in metrics} for k in preds}
     for _ in range(N_BOOT):
         idx = np.concatenate([order[bounds[i]:bounds[i + 1]] for i in rng.integers(0, n, n)])
         for k, p in preds.items():
-            res[k]["mae"].append(mean_absolute_error(y_te[idx], p[idx]))
-            res[k]["r2"].append(r2_score(y_te[idx], p[idx]))
+            for m, fn in metrics.items():
+                try:
+                    res[k][m].append(fn(y_te[idx], p[idx]))
+                except ValueError:  # próba bez pozytywnych okrążeń: metryka nieokreślona
+                    res[k][m].append(np.nan)
     return {k: {m: np.array(v) for m, v in d.items()} for k, d in res.items()}
 
 
 def ci(a):
-    lo, hi = np.percentile(a, [2.5, 97.5])
+    lo, hi = np.nanpercentile(a, [2.5, 97.5])
     return lo, hi
 
 
-def evaluate(df, y_col, sets, tag, label, diffs, base_set, descr, naive=None):
+def evaluate(df, y_col, sets, tag, label, diffs, base_set, descr, naive=None, show=None):
     # strojenie XGBoost per zestaw (foldy przed ostatnim), test na ostatnim foldzie + bootstrap po stintach
     print(f"\n{'=' * 100}\n{label}\n{'=' * 100}")
     splits = chronological_split(df["race_date"].to_numpy())
@@ -205,7 +229,7 @@ def evaluate(df, y_col, sets, tag, label, diffs, base_set, descr, naive=None):
     for name, cols in sets.items():
         X = df.select(cols).to_numpy().astype(np.float32)
         models[name], preds[name], tuned = fit_xgb(X, y, splits)
-        models[name].get_booster().save_model(PROC / f"xgb_{tag}_{name}.json")
+        models[name].get_booster().save_model(MODELS_DIR / f"xgb_{tag}_{name}.json")
         print(f"Zestaw {name} ({descr[name]}): MAE strojenia {tuned:.3f} s, {len(cols)} cech")
 
     # modele pomocnicze jak w v5 na zestawie bazowym: średnia i odchylenie po foldach, ostatni fold do tabeli
@@ -240,7 +264,7 @@ def evaluate(df, y_col, sets, tag, label, diffs, base_set, descr, naive=None):
 
     print("\nTEST per GP: n okr., odch. std. celu, MAE [s]")
     gp = df[te]["gp_name"].to_numpy()
-    show = [k for k in preds if k in ("stała", "persystencja", "Ridge") or k in sets]
+    show = show or [k for k in preds if k in ("stała", "persystencja", "Ridge") or k in sets]
     print(f"{'GP':<20}{'n':>6}{'std y':>7}" + "".join(f"{k:>14}" for k in show))
     for g in np.unique(gp):
         m = gp == g
@@ -335,6 +359,107 @@ def run_driver_analysis(df, main):
     plt.close()
 
 
+CLS_FIXED = dict(objective="binary:logistic", eval_metric="logloss", random_state=RANDOM_STATE, tree_method="hist", verbosity=0)
+CLS_DEFAULT = dict(n_estimators=200, max_depth=3, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8,
+                   min_child_weight=10, reg_lambda=5.0)
+CLIFF_METRICS = {"ap": average_precision_score, "auc": roc_auc_score, "brier": brier_score_loss}
+RES_C, DIFF_C = [], []
+
+
+def usable_folds(y, splits):
+    # fold strojenia nadaje się, gdy trening ma pozytywne okrążenia, a test co najmniej CLIFF_MIN_POS
+    return [(a, b) for a, b in splits if y[a].sum() > 0 and y[b].sum() >= CLIFF_MIN_POS]
+
+
+def fit_xgb_cls(X, y, splits):
+    # Optuna maksymalizuje średnie AP na użytecznych foldach przed ostatnim; zwraca też predykcje poza próbą z tych foldów
+    folds = usable_folds(y, splits[:-1])
+    best, tuned = CLS_DEFAULT, float("nan")
+    if folds:
+        def obj(t):
+            p = {"n_estimators": t.suggest_int("n_estimators", 100, 400), "max_depth": t.suggest_int("max_depth", 2, 4),
+                 "learning_rate": t.suggest_float("learning_rate", 0.01, 0.1, log=True),
+                 "subsample": t.suggest_float("subsample", 0.6, 1.0), "colsample_bytree": t.suggest_float("colsample_bytree", 0.6, 1.0),
+                 "min_child_weight": t.suggest_int("min_child_weight", 5, 50), "gamma": t.suggest_float("gamma", 0, 5),
+                 "reg_alpha": t.suggest_float("reg_alpha", 1e-4, 10, log=True), "reg_lambda": t.suggest_float("reg_lambda", 1, 50, log=True)}
+            return float(np.mean([average_precision_score(y[b], xgb.XGBClassifier(**p, **CLS_FIXED).fit(X[a], y[a]).predict_proba(X[b])[:, 1])
+                                  for a, b in folds]))
+        study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=RANDOM_STATE))
+        study.optimize(obj, n_trials=OPTUNA_TRIALS)
+        best, tuned = study.best_params, study.best_value
+    oos = [(y[b], xgb.XGBClassifier(**best, **CLS_FIXED).fit(X[a], y[a]).predict_proba(X[b])[:, 1]) for a, b in folds]
+    oos = (np.concatenate([o[0] for o in oos]), np.concatenate([o[1] for o in oos])) if oos else (np.array([]), np.array([]))
+    tr, te = splits[-1]
+    model = xgb.XGBClassifier(**best, **CLS_FIXED).fit(X[tr], y[tr])
+    return model, model.predict_proba(X[te])[:, 1], tuned, oos
+
+
+def platt(oos, p_te):
+    # kalibracja logistyczna na predykcjach poza próbą z foldów strojenia (model uczony na wcześniejszych wyścigach)
+    lg = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6))).reshape(-1, 1)
+    if oos[0].sum() < CLIFF_MIN_POS:
+        return None
+    return LogisticRegression(C=1e6).fit(lg(oos[1]), oos[0]).predict_proba(lg(p_te))[:, 1]
+
+
+def evaluate_cliff(df, sets, tag, label, base_set, diffs):
+    print(f"\n{'=' * 100}\n{label}\n{'=' * 100}")
+    splits = chronological_split(df["race_date"].to_numpy())
+    tr, te = splits[-1]
+    y = df["target_c"].to_numpy().astype(int)
+    stint = df[te].select(pl.struct(G).rank("dense")).to_series().to_numpy()
+    print(f"okrążeń: {df.height}, pozytywnych: {y.sum()} ({100 * y.mean():.1f}%); trening: {y[tr].sum()}, "
+          f"test: {y[te].sum()} okr. z {df[te].filter(pl.col('event')).select(G).unique().height} stintów z cliffem "
+          f"(na {df[te].select(G).unique().height} stintów testowych)")
+    print("Foldy strojenia użyteczne (>= %d pozytywnych w teście): %d z %d" % (
+        CLIFF_MIN_POS, len(usable_folds(y, splits[:-1])), len(splits) - 1))
+    preds, cal, thr, models = {"stała": np.full(len(te), y[tr].mean())}, {}, {}, {}
+    for name, cols in sets.items():
+        X = df.select(cols).to_numpy().astype(np.float32)
+        models[name], preds[name], tuned, oos = fit_xgb_cls(X, y, splits)
+        models[name].get_booster().save_model(MODELS_DIR / f"xgb_{tag}_{name}.json")
+        cal[name] = platt(oos, preds[name])
+        if len(oos[0]) and oos[0].sum() > 0:
+            pr, rc, th = precision_recall_curve(*oos)
+            thr[name] = float(th[np.argmax(2 * pr[:-1] * rc[:-1] / np.maximum(pr[:-1] + rc[:-1], 1e-9))])
+        print(f"Zestaw {name} ({SETS_FC[name]}): AP strojenia {tuned:.3f}, {len(cols)} cech, "
+              f"OOS pozytywnych: {int(oos[0].sum())}")
+    Xb = df.select(sets[base_set]).to_numpy().astype(np.float32)
+    for name, mk in {"Regresja logistyczna": lambda: make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(C=0.1, max_iter=500)),
+                     "Drzewo (gł. 4)": lambda: make_pipeline(SimpleImputer(strategy="median"), DecisionTreeClassifier(
+                         max_depth=4, min_samples_leaf=50, random_state=RANDOM_STATE))}.items():
+        preds[name] = mk().fit(Xb[tr], y[tr]).predict_proba(Xb[te])[:, 1]
+    y_te = y[te]
+    b = boot(df[te], y_te, preds, CLIFF_METRICS)
+    print(f"\nTEST (ostatni fold, {len(te)} okr., częstość pozytywnych {100 * y_te.mean():.1f}%); przedziały 95% z bootstrapu po stintach ({N_BOOT}x)")
+    print(f"{'model':<22}{'AP':>7}{'95% CI':>18}{'AUC':>7}{'95% CI':>18}{'Brier':>8}{'Brier+Platt':>12}")
+    for k, p in preds.items():
+        ap, auc, br = average_precision_score(y_te, p), roc_auc_score(y_te, p), brier_score_loss(y_te, p)
+        (al, ah), (cl, ch) = ci(b[k]["ap"]), ci(b[k]["auc"])
+        bp = f"{brier_score_loss(y_te, cal[k]):.4f}" if cal.get(k) is not None else "-"
+        print(f"{k:<22}{ap:>7.3f}{f'[{al:.3f}; {ah:.3f}]':>18}{auc:>7.3f}{f'[{cl:.3f}; {ch:.3f}]':>18}{br:>8.4f}{bp:>12}")
+        RES_C.append(dict(zadanie=tag, model=k, ap=ap, ap_lo=al, ap_hi=ah, auc=auc, auc_lo=cl, auc_hi=ch, brier=br,
+                          n_okr=len(te), n_poz=int(y_te.sum())))
+    print("\nRÓŻNICE (AP i AUC: dodatnia = lepszy drugi model; sparowany bootstrap)")
+    for a, c, what in diffs:
+        da, du = b[c]["ap"] - b[a]["ap"], b[c]["auc"] - b[a]["auc"]
+        (al, ah), (ul, uh) = ci(da), ci(du)
+        print(f"{what:<52} dAP {np.nanmean(da):+.3f} [{al:+.3f}; {ah:+.3f}]   dAUC {np.nanmean(du):+.3f} [{ul:+.3f}; {uh:+.3f}]")
+        DIFF_C.append(dict(zadanie=tag, opis=what, dap=np.nanmean(da), dap_lo=al, dap_hi=ah, dauc=np.nanmean(du), dauc_lo=ul, dauc_hi=uh))
+    print("\nALARM (próg = maksimum F1 na predykcjach poza próbą z foldów strojenia, nie na teście)")
+    print(f"{'zestaw':<8}{'próg':>7}{'precyzja':>10}{'czułość':>9}{'wykryte cliffy':>16}{'fałszywe alarmy /100 okr.':>27}")
+    for name in sets:
+        if name not in thr:
+            continue
+        al = preds[name] >= thr[name]
+        tp = int((al & (y_te == 1)).sum())
+        ev = np.unique(stint[y_te == 1])
+        hit = sum(bool((al & (y_te == 1) & (stint == s)).any()) for s in ev)
+        print(f"{name:<8}{thr[name]:>7.2f}{tp / max(al.sum(), 1):>10.2f}{tp / max(y_te.sum(), 1):>9.2f}"
+              f"{f'{hit}/{len(ev)}':>16}{100 * (al & (y_te == 0)).sum() / max((y_te == 0).sum(), 1):>27.1f}")
+    return dict(df=df, te=te, models=models)
+
+
 def main():
     df, groups = prepare(pl.read_parquet(FEATURES_FILE))
     n_st = df.select(G).unique().height
@@ -349,9 +474,11 @@ def main():
               ("stała", "C", "C ponad stałą (C-stała)"), ("A", "B", "telemetria względna ponad A (B-A)"),
               ("B", "C", "opóźnione nadwyżki ponad B (C-B)"), ("B", "Bspeed", "speed_mean_dstart ponad B (Bspeed-B)"),
               ("A", "Babs", "telemetria absolutna ponad A (Babs-A)"), ("stała", "Bres", "Bres ponad stałą (Bres-stała)"),
-              ("B", "Bres", "usunięcie informacji o tempie z B (Bres-B)")],
-             "B", SETS_NOW)
-    json.dump({"nowcast": sets1}, open(PROC / "feature_sets.json", "w"), ensure_ascii=False, indent=1)
+              ("B", "Bres", "usunięcie informacji o tempie z B (Bres-B)"),
+              ("C", "CW", "temperatura toru ponad C (CW-C)"), ("C", "CI", "ruch ponad C (CI-C)"),
+              ("C", "CWI", "temperatura i ruch ponad C (CWI-C)")],
+             "B", SETS_NOW, show=["stała", "A", "B", "C", "CWI", "Ridge"])
+    json.dump({"nowcast": sets1}, open(MODELS_DIR / "feature_sets.json", "w"), ensure_ascii=False, indent=1)
 
     # ZADANIE 2: prognoza nadwyżki h okrążeń do przodu
     allsets, main = {"nowcast": sets1}, None
@@ -366,19 +493,33 @@ def main():
                         ("A", "P", "ostatnie tempo ponad A (P-A)"), ("A", "T", "telemetria ponad A (T-A)"),
                         ("persystencja", "P", "P ponad persystencją"),
                         ("P", "PT", "telemetria ponad ostatnie tempo (PT-P)  <- główny wynik"),
-                        ("stała", "PT", "PT ponad stałą (PT-stała)")],
-                       "PT", SETS_FC, naive=persistence)
+                        ("stała", "PT", "PT ponad stałą (PT-stała)"),
+                        ("PT", "PTW", "temperatura toru ponad PT (PTW-PT)"), ("PT", "PTI", "ruch ponad PT (PTI-PT)"),
+                        ("PT", "PTWI", "temperatura i ruch ponad PT (PTWI-PT)")],
+                       "PT", SETS_FC, naive=persistence, show=["stała", "persystencja", "P", "PT", "PTWI", "Ridge"])
         allsets[tag] = sets
         if h == FORECAST_H_MAIN:
             main = out
-    json.dump(allsets, open(PROC / "feature_sets.json", "w"), ensure_ascii=False, indent=1)
+
+    # ZADANIE 3: ostrzeganie przed cliffem (klasyfikacja: cliff w ciągu najbliższych CLIFF_HORIZON okrążeń)
+    dc = make_cliff_frame(df, CLIFF_HORIZON).sort(SORT)
+    tag = f"cliff_h{CLIFF_HORIZON}"
+    sc = sets_forecast(dc, chronological_split(dc["race_date"].to_numpy(), quiet=True)[-1][0], tag)
+    sc = {k: sc[k] for k in SETS_CLIFF}
+    evaluate_cliff(dc, sc, tag, f"ZADANIE 3: ostrzeganie przed cliffem (cliff w okrążeniach t+1..t+{CLIFF_HORIZON}, cechy do t włącznie)",
+                   "PT", [("stała", "A", "wiek i mieszanka ponad stałą (A-stała)"), ("A", "P", "ostatnie tempo ponad A (P-A)"),
+                          ("P", "PT", "telemetria ponad ostatnie tempo (PT-P)"), ("PT", "PTWI", "temperatura i ruch ponad PT (PTWI-PT)")])
+    allsets[tag] = sc
+    json.dump(allsets, open(MODELS_DIR / "feature_sets.json", "w"), ensure_ascii=False, indent=1)
 
     if main is not None:
         run_driver_analysis(df, main)
 
     pl.DataFrame(RESULTS).write_csv(PROC / "results_all.csv")
     pl.DataFrame(DIFFS).write_csv(PROC / "results_diffs.csv")
-    print(f"\nZapisano: {PROC / 'results_all.csv'}, {PROC / 'results_diffs.csv'}")
+    pl.DataFrame(RES_C).write_csv(PROC / "results_cliff.csv")
+    pl.DataFrame(DIFF_C).write_csv(PROC / "results_cliff_diffs.csv")
+    print(f"\nZapisano: results_all.csv, results_diffs.csv, results_cliff.csv, results_cliff_diffs.csv w {PROC}")
     if len(FORECAST_HORIZONS) > 1:
         print("\nPODSUMOWANIE PROGNOZY wg horyzontu (MAE [s] na teście)")
         res = pl.DataFrame(RESULTS).filter(pl.col("zadanie").str.starts_with("forecast"))
