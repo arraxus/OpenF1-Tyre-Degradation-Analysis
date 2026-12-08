@@ -58,17 +58,5 @@ FORECAST_H_MAIN = 3           # horyzont używany w SHAP, segmentacji kierowców
 CLIFF_HORIZON = 5         # alarm = cliff w ciągu najbliższych tylu okrążeń
 CLIFF_MIN_POS = 10        # fold strojenia z mniejszą liczbą pozytywnych okrążeń w teście jest pomijany
 
-# wybrane wyścigi
-TRACK_MAP = {
-    "Sakhir": "Bahrain GP",
-    "Imola": "Emilia Romagna GP",
-    "Monaco": "Monaco GP",
-    "Spa-Francorchamps": "Belgian GP",
-    "Zandvoort": "Dutch GP",
-    "Monza": "Italian GP",
-    "Suzuka": "Japanese GP",
-    "Spielberg": "Austrian GP",
-    "Silverstone": "British GP",
-    "Yas Island": "Abu Dhabi GP",
-}
-TARGET_GPS = set(TRACK_MAP.values())
+# wszystkie wyścigi niedzielne sezonu 2025 (bez sprintów i odwołanych); mokre (Melbourne, Silverstone, Spa) zostają, okrążenia nie-slickowe są odrzucane w features.py
+YEAR = 2025

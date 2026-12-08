@@ -265,10 +265,10 @@ def evaluate(df, y_col, sets, tag, label, diffs, base_set, descr, naive=None, sh
     print("\nTEST per GP: n okr., odch. std. celu, MAE [s]")
     gp = df[te]["gp_name"].to_numpy()
     show = show or [k for k in preds if k in ("stała", "persystencja", "Ridge") or k in sets]
-    print(f"{'GP':<20}{'n':>6}{'std y':>7}" + "".join(f"{k:>14}" for k in show))
+    print(f"{'GP':<26}{'n':>6}{'std y':>7}" + "".join(f"{k:>14}" for k in show))
     for g in np.unique(gp):
         m = gp == g
-        print(f"{g:<20}{m.sum():>6}{y_te[m].std():>7.2f}" + "".join(
+        print(f"{g:<26}{m.sum():>6}{y_te[m].std():>7.2f}" + "".join(
             f"{mean_absolute_error(y_te[m], preds[k][m]):>14.3f}" for k in show))
     print("Stała na foldach strojenia (MAE): " + ", ".join(
         f"{mean_absolute_error(y[b2], np.full(len(b2), np.median(y[a2]))):.3f}" for a2, b2 in splits[:-1]))

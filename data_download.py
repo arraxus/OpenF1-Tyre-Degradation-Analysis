@@ -40,7 +40,7 @@ def get_race_sessions(year=2025):
     data = get("sessions", {"year": year, "session_name": "Race"})
     return pl.DataFrame(data).select([
         "session_key", "location", "country_name",
-        "date_start", "date_end", "circuit_short_name"
+        "date_start", "date_end", "circuit_short_name", "is_cancelled"
     ]).sort("date_start")
 
 

@@ -1,5 +1,5 @@
 # OpenF1 Tyre Degradation Analysis
-Modelowanie degradacji opon w wyścigach F1 2025 na podstawie telemetrii z OpenF1. Jednostką analizy jest okrążenie w stincie.
+Modelowanie degradacji opon w wyścigach F1 2025 na podstawie telemetrii z OpenF1 (wszystkie niedzielne wyścigi sezonu 2025, tylko ten sezon; okrążenia na oponach innych niż slick odrzucane). Jednostką analizy jest okrążenie w stincie.
 Cel: nadwyżka czasu okrążenia `excess_s` (czas po korekcie paliwa minus mediana 3 najszybszych okrążeń stintu).
 Trzy zadania: (1) bieżąca nadwyżka z cech tego samego okrążenia, (2) prognoza nadwyżki h okrążeń do przodu (h = 1, 3, 5), (3) ostrzeganie przed cliffem (klasyfikacja: cliff w ciągu najbliższych 5 okrążeń).
 Cechy otoczenia: temperatura toru (`weather`) i odstęp do poprzedzającego (`intervals`).

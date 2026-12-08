@@ -2,7 +2,7 @@ import polars as pl
 from data_download import get_race_sessions, get_drivers, get_laps, get_race_control
 from windows import process_driver, sc_intervals, DIAG
 from features import build_feature_matrix, get_feature_columns
-from config import PROC, FEATURES_FILE, TRACK_MAP, TARGET_GPS
+from config import PROC, FEATURES_FILE, YEAR
 
 
 def race_length(session_key, driver_numbers):
@@ -33,20 +33,15 @@ def print_diagnostics(sessions):
     print(f"Zapisano: {PROC / 'diag_rejections.csv'}")
 
 
-def run_pipeline(year=2025):
-    sessions = (
-        get_race_sessions(year)
-        .filter(pl.col("location").is_in(list(TRACK_MAP)))
-        .with_columns(
-            pl.col("location").replace(TRACK_MAP).alias("gp_name"),
-            pl.col("date_start").str.slice(0, 10).alias("race_date"),  # klucz do chronological_split
-        )
-    )
+def run_pipeline():
+    s = get_race_sessions(YEAR)
+    if "is_cancelled" in s.columns:
+        s = s.filter(~pl.col("is_cancelled"))
+    sessions = s.with_columns(
+        pl.col("location").alias("gp_name"),
+        pl.col("date_start").str.slice(0, 10).alias("race_date"),  # klucz do chronological_split
+    ).sort("date_start")
     print(sessions.select("session_key", "location", "gp_name", "race_date"))
-
-    missing = TARGET_GPS - set(sessions["gp_name"])
-    if missing:
-        print(f"brakuje GP: {missing}")
 
     all_laps = []
     for s in sessions.iter_rows(named=True):
@@ -109,4 +104,4 @@ def run_pipeline(year=2025):
 
 
 if __name__ == "__main__":
-    run_pipeline(2025)
+    run_pipeline()
