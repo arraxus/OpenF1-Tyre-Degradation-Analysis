@@ -58,5 +58,5 @@ FORECAST_H_MAIN = 3           # horyzont używany w SHAP, segmentacji kierowców
 CLIFF_HORIZON = 5         # alarm = cliff w ciągu najbliższych tylu okrążeń
 CLIFF_MIN_POS = 10        # fold strojenia z mniejszą liczbą pozytywnych okrążeń w teście jest pomijany
 
-# wszystkie wyścigi niedzielne sezonu 2025 (bez sprintów i odwołanych); mokre (Melbourne, Silverstone, Spa) zostają, okrążenia nie-slickowe są odrzucane w features.py
+# wszystkie wyścigi niedzielne sezonu 2025 (bez sprintów i odwołanych); mokre: Melbourne, Silverstone, Spa, okrążenia nie-slickowe są odrzucane w features.py
 YEAR = 2025

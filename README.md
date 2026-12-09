@@ -11,14 +11,15 @@ Wszystko naraz: `python run_all.py` (pełny log w `data/processed/console_output
 2. `python pipeline_full.py` - pobranie danych (cache w `data/raw`; `intervals` to jedno zapytanie na kierowcę, pierwsze uruchomienie po tej zmianie trwa kilkanaście minut), filtrowanie okrążeń, cechy, etykieta cliffa -> `data/processed/laps_features.parquet`; tabela odrzuceń `diag_rejections.csv`
 3. `python eda.py` - etykieta cliffa na stintach, wrażliwość progu, kontrola dystansu `speed_mean * czas`, wykresy
 4. `python models.py` - zadania 1-3: XGBoost + Optuna na zestawach cech, modele pomocnicze (Ridge, MLP, drzewo), bootstrap po stintach, segmentacja kierowców; tabele `results_all.csv`, `results_diffs.csv`, `results_cliff.csv`, `results_cliff_diffs.csv`
-5. `python shap_analysis.py` - SHAP (wymaga kroku 4), live feed i wykres ostrzeżeń przed cliffem na wyścigach spoza treningu
+5. `python plots.py` - dodatkowe wykresy (wymaga kroku 4): degradacja wg mieszanki, macierz korelacji, forest plot różnic MAE, MAE vs horyzont, prognoza vs rzeczywistość i residua, krzywe PR i kalibracja cliffa
+6. `python shap_analysis.py` - SHAP (beeswarm i słupkowy), live feed i wykres ostrzeżeń przed cliffem na wyścigach spoza treningu; stinty dobierane deterministycznie (w każdej mieszance stint o medianie wieku cliffa / długości)
 
 ## Pliki
 - `config.py` - stałe i ustawienia
 - `rate_limiter.py`, `data_download.py` - zapytania do OpenF1 z limitem i cache
 - `windows.py` - korekta paliwowa, odrzucanie okrążeń (out/in-lap, pit, SC/VSC, żółte flagi, deszcz), cechy stylu jazdy z okrążenia
 - `features.py` - cechy przyczynowe, etykieta cliffa (regresja kawałkami), ramka prognozy
-- `pipeline_full.py`, `eda.py`, `models.py`, `shap_analysis.py`, `run_all.py`
+- `pipeline_full.py`, `eda.py`, `models.py`, `plots.py`, `shap_analysis.py`, `run_all.py`
 
 ## Wymagania
 - Python 3.13+

@@ -82,7 +82,7 @@ def chronological_split(groups, n_splits=N_SPLITS, quiet=False):
 
 
 def prune_correlated(df_train, cols, fname, what="Telemetria"):
-    # |r| > CORR_LIMIT liczone TYLKO na zbiorze treningowym; z pary zostaje cecha wcześniejsza w kolejności `cols`
+    # |r| > CORR_LIMIT liczone tylko na zbiorze treningowym; z pary zostaje cecha wcześniejsza w kolejności `cols`
     corr = df_train.select(cols).to_pandas().corr().abs()
     kept, dropped = [], []
     for c in cols:
@@ -166,7 +166,7 @@ def fit_xgb(X, y, splits):
 
 
 def fixed_models():
-    # odpowiedniki modeli z v5 dla regresji: regresja liniowa (Ridge) zamiast logistycznej, MLP, drzewo
+    # modele pomocnicze: regresja liniowa (Ridge), MLP, drzewo
     imp = lambda: SimpleImputer(strategy="median")
     return {
         "Ridge": lambda: make_pipeline(imp(), StandardScaler(), Ridge(alpha=10.0)),
@@ -232,7 +232,7 @@ def evaluate(df, y_col, sets, tag, label, diffs, base_set, descr, naive=None, sh
         models[name].get_booster().save_model(MODELS_DIR / f"xgb_{tag}_{name}.json")
         print(f"Zestaw {name} ({descr[name]}): MAE strojenia {tuned:.3f} s, {len(cols)} cech")
 
-    # modele pomocnicze jak w v5 na zestawie bazowym: średnia i odchylenie po foldach, ostatni fold do tabeli
+    # modele pomocnicze na zestawie bazowym: średnia i odchylenie po foldach, ostatni fold do tabeli
     Xb = df.select(sets[base_set]).to_numpy().astype(np.float32)
     print(f"\nModele pomocnicze na zestawie {base_set} (stałe hiperparametry), MAE po foldach: średnia ± odch. (ostatni)")
     for name, make in fixed_models().items():
@@ -284,8 +284,7 @@ def persistence(df, y, tr, te):
 
 
 def run_driver_analysis(df, main):
-    # v5: profile kierowców z telemetrii (tylko wyścigi treningowe, z-score per wyścig), klastry Warda;
-    # tu: czy profile różnią się tempem degradacji (nachylenie stintu względem mediany toru i mieszanki)
+    # czy profile różnią się tempem degradacji (nachylenie stintu względem mediany toru i mieszanki)
     # oraz błędem prognozy na teście
     print(f"\n{'=' * 100}\nSEGMENTACJA KIEROWCÓW (profil z wyścigów treningowych, prognoza h={FORECAST_H_MAIN})\n{'=' * 100}")
     dfh, tr, te = main["df"], main["tr"], main["te"]
@@ -457,7 +456,7 @@ def evaluate_cliff(df, sets, tag, label, base_set, diffs):
         hit = sum(bool((al & (y_te == 1) & (stint == s)).any()) for s in ev)
         print(f"{name:<8}{thr[name]:>7.2f}{tp / max(al.sum(), 1):>10.2f}{tp / max(y_te.sum(), 1):>9.2f}"
               f"{f'{hit}/{len(ev)}':>16}{100 * (al & (y_te == 0)).sum() / max((y_te == 0).sum(), 1):>27.1f}")
-    return dict(df=df, te=te, models=models)
+    return dict(df=df, te=te, models=models, preds=preds, cal=cal, y_te=y_te)
 
 
 def main():
@@ -500,16 +499,21 @@ def main():
         allsets[tag] = sets
         if h == FORECAST_H_MAIN:
             main = out
+            pl.DataFrame({"tyre_life": dh[out["te"]]["tyre_life"], "compound": dh[out["te"]]["compound"], "y": dh[out["te"]]["target_f"],
+                          **{f"pred_{k}": v for k, v in out["preds"].items() if k in ("stała", "persystencja", "P", "PT")}}
+                         ).write_parquet(MODELS_DIR / "test_preds_forecast.parquet")
 
     # ZADANIE 3: ostrzeganie przed cliffem (klasyfikacja: cliff w ciągu najbliższych CLIFF_HORIZON okrążeń)
     dc = make_cliff_frame(df, CLIFF_HORIZON).sort(SORT)
     tag = f"cliff_h{CLIFF_HORIZON}"
     sc = sets_forecast(dc, chronological_split(dc["race_date"].to_numpy(), quiet=True)[-1][0], tag)
     sc = {k: sc[k] for k in SETS_CLIFF}
-    evaluate_cliff(dc, sc, tag, f"ZADANIE 3: ostrzeganie przed cliffem (cliff w okrążeniach t+1..t+{CLIFF_HORIZON}, cechy do t włącznie)",
+    oc = evaluate_cliff(dc, sc, tag, f"ZADANIE 3: ostrzeganie przed cliffem (cliff w okrążeniach t+1..t+{CLIFF_HORIZON}, cechy do t włącznie)",
                    "PT", [("stała", "A", "wiek i mieszanka ponad stałą (A-stała)"), ("A", "P", "ostatnie tempo ponad A (P-A)"),
                           ("P", "PT", "telemetria ponad ostatnie tempo (PT-P)"), ("PT", "PTWI", "temperatura i ruch ponad PT (PTWI-PT)")])
     allsets[tag] = sc
+    pl.DataFrame({"y": oc["y_te"], **{f"pred_{k}": oc["preds"][k] for k in SETS_CLIFF}, **{f"cal_{k}": oc["cal"][k] for k in SETS_CLIFF if oc["cal"].get(k) is not None}}
+                 ).write_parquet(MODELS_DIR / "test_preds_cliff.parquet")
     json.dump(allsets, open(MODELS_DIR / "feature_sets.json", "w"), ensure_ascii=False, indent=1)
 
     if main is not None:

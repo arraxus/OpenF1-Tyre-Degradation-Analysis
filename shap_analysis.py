@@ -28,14 +28,32 @@ def run_shap(df, tag, name, cols, te, title, unit="s"):
     plt.tight_layout()
     plt.savefig(PROC / f"shap_{tag}_{name}.png", dpi=150, bbox_inches="tight")
     plt.close()
+    plt.figure(figsize=(8, 5))
+    shap.summary_plot(sv, X, feature_names=cols, show=False, max_display=15, plot_type="bar")
+    plt.title(f"Globalna ważność cech (średnie |SHAP| [{unit}]), {title}, zestaw {name}")
+    plt.tight_layout()
+    plt.savefig(PROC / f"shapbar_{tag}_{name}.png", dpi=150, bbox_inches="tight")
+    plt.close()
 
 
-def cliff_feed(df, tag, cols, te, n=4):
-    # prawdopodobieństwo alarmu okrążenie po okrążeniu dla stintów z cliffem (z wyścigów testowych); linia = rzeczywisty cliff
+def median_pick(st, col, n_per=1):
+    # deterministycznie: w każdej mieszance stint o medianie `col` (przy remisie większy n), kolejność SOFT, MEDIUM, HARD
+    out = []
+    for c in ("SOFT", "MEDIUM", "HARD"):
+        g = st.filter(pl.col("compound") == c)
+        if g.height:
+            med = g[col].median()
+            out += g.with_columns((pl.col(col) - med).abs().alias("_d")).sort(["_d", "n"], descending=[False, True]).head(n_per).drop("_d").to_dicts()
+    return out
+
+
+def cliff_feed(df, tag, cols, te):
+    # alarm okrążenie po okrążeniu: dla każdej mieszanki stint z medianą wieku cliffa w teście; linia = rzeczywisty cliff
     model, test = load_booster(tag, "PTWI"), df[te]
     st = (test.filter(pl.col("event")).group_by(G).agg(pl.len().alias("n"), pl.col("driver").first(), pl.col("gp_name").first(),
                                                        pl.col("compound").first(), pl.col("cliff_age").first())
-              .sort("n", descending=True).head(n).to_dicts())
+              )
+    st = median_pick(st, "cliff_age")
     if not st:
         print("brak stintów z cliffem w teście")
         return
@@ -60,14 +78,14 @@ def cliff_feed(df, tag, cols, te, n=4):
     print(f"Zapisano: {PROC / f'cliff_feed_{tag}.png'}")
 
 
-def live_feed(df, tag, cols, te, n_event=3, n_cens=2):
-    # jak w v5: prognoza okrążenie po okrążeniu dla stintów z wyścigów spoza treningu, jakby dane przychodziły na żywo
+def live_feed(df, tag, cols, te):
+    # prognoza okrążenie po okrążeniu dla stintów z wyścigów spoza treningu, jakby dane przychodziły na żywo
     model = load_booster(tag, "PT")
     test = df[te]
     st = (test.group_by(G).agg(pl.len().alias("n"), pl.col("event").first(), pl.col("cliff_age").first(),
                                pl.col("driver").first(), pl.col("gp_name").first(), pl.col("compound").first())
-              .sort("n", descending=True))
-    picks = st.filter(pl.col("event")).head(n_event).to_dicts() + st.filter(~pl.col("event")).head(n_cens).to_dicts()
+              )
+    picks = median_pick(st.filter(pl.col("event")), "n") + median_pick(st.filter(~pl.col("event")), "n")
     h = int(tag.split("_h")[1])
     for p in picks:
         s = test.filter((pl.col("session_key") == p["session_key"]) & (pl.col("driver_number") == p["driver_number"])
