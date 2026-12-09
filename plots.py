@@ -53,12 +53,14 @@ def forest():
     lab = [f"{r['zadanie']}: {r['opis']}" for r in d.to_dicts()]
     y = np.arange(len(lab))[::-1]
     fig, ax = plt.subplots(figsize=(10, 0.28 * len(lab) + 1.5))
-    sig = ((d["dmae_lo"] > 0) | (d["dmae_hi"] < 0)).to_numpy()
+    better, worse = (d["dmae_hi"] < 0).to_numpy(), (d["dmae_lo"] > 0).to_numpy()
+    colr = np.where(better, "#2ca02c", np.where(worse, "#d62728", "0.4"))
     ax.errorbar(d["dmae"], y, xerr=[d["dmae"] - d["dmae_lo"], d["dmae_hi"] - d["dmae"]], fmt="none", ecolor="0.5")
-    ax.scatter(d["dmae"], y, c=np.where(sig, "#d62728", "0.3"), zorder=3, s=14)
+    ax.scatter(d["dmae"], y, c=colr, zorder=3, s=14)
     ax.axvline(0, color="k", lw=0.8)
     ax.set_yticks(y, lab, fontsize=6)
-    ax.set(xlabel="Zmiana MAE [s] (ujemna = drugi model lepszy), 95% CI; czerwone = istotne")
+    ax.set_xlabel("Zmiana MAE [s] (ujemna = lepszy drugi model), 95% CI\nzielone: istotna poprawa, czerwone: istotne pogorszenie")
+    ax.set_ylim(-0.7, len(lab) - 0.3)
     ax.grid(alpha=0.3)
     save("forest_dmae.png")
 
@@ -74,7 +76,8 @@ def mae_horizon():
             ax.errorbar([int(s.split("_h")[1]) for s in g["zadanie"]], g["mae"], yerr=[g["mae"] - g["mae_lo"], g["mae_hi"] - g["mae"]],
                         marker="o", capsize=2, label=m)
     ax.set(xlabel="Horyzont h [okrążenia]", ylabel="MAE na teście [s]", title="Błąd prognozy wg horyzontu")
-    ax.legend(fontsize=8)
+    ax.set_xticks([int(s.split("_h")[1]) for s in hs])
+    ax.legend(fontsize=8, loc="center left", bbox_to_anchor=(1, 0.5))
     ax.grid(alpha=0.3)
     save("mae_vs_horizon.png")
 
@@ -102,6 +105,7 @@ def cliff_curves():
     p = pl.read_parquet(MODELS_DIR / "test_preds_cliff.parquet")
     y = p["y"].to_numpy()
     fig, ax = plt.subplots(1, 3, figsize=(15, 4.5))
+    top = 0.0
     for k in ("A", "P", "PT", "PTWI"):
         s = p[f"pred_{k}"].to_numpy()
         pr, rc, _ = precision_recall_curve(y, s)
@@ -110,10 +114,14 @@ def cliff_curves():
             q = p[f"cal_{k}"].to_numpy()
             bins = np.quantile(q, np.linspace(0, 1, 9))
             idx = np.clip(np.digitize(q, bins[1:-1]), 0, 7)
-            ax[1].plot([q[idx == b].mean() for b in range(8)], [y[idx == b].mean() for b in range(8)], "o-", label=k)
+            xs, ys = [q[idx == b].mean() for b in range(8)], [y[idx == b].mean() for b in range(8)]
+            top = max(top, max(xs), max(ys))
+            ax[1].plot(xs, ys, "o-", label=k)
     ax[0].axhline(y.mean(), color="k", ls=":", label="losowy")
     ax[0].set(xlabel="Czułość", ylabel="Precyzja", title="Krzywe precyzja-czułość (test)")
-    ax[1].plot([0, 1], [0, 1], "k--", lw=0.8)
+    m = top * 1.1
+    ax[1].plot([0, m], [0, m], "k--", lw=0.8)
+    ax[1].set(xlim=(0, m), ylim=(0, m))
     ax[1].set(xlabel="Prognozowane P (po Platt)", ylabel="Obserwowana częstość", title="Kalibracja (decyle)")
     s = p["pred_PTWI"].to_numpy()
     ax[2].hist(s[y == 0], bins=30, alpha=0.6, density=True, label="brak cliffa", color="#7f8c8d")
