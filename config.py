@@ -19,6 +19,11 @@ SC_BUFFER_LAPS = 2        # okrążenia po końcu SC/VSC (restart)
 SC_PRE_LAPS = 1           # okrążenia przed komunikatem o wprowadzeniu SC/VSC
 YELLOW_MAX_S = 300        # żółta flaga bez CLEAR trwa najdłużej tyle sekund
 PIT_BUFFER_LAPS = 1
+SLOW_FACTOR = 1.2         # okrążenie wolniejsze o tyle od własnej mediany kierowcy = kandydat na neutralizację
+SLOW_SHARE = 0.75         # neutralizacja po tempie: tyle kierowców na tym okrążeniu jedzie wolno (SC/VSC bez komunikatów w API)
+SLOW_MIN_CARS = 5         # minimalna liczba kierowców z czasem okrążenia, żeby ocenić okrążenie
+MIN_LAP_COVERAGE = 0.8    # mediana (okrążenia kierowcy w API / okrążenia wyścigu) poniżej tego = API ma luki (Miami: okr. 1 i 26-57), sesja pomijana
+MAX_NONSLICK_SHARE = 0.10 # udział okrążeń na oponach nie-slickowych (po windows.py) powyżej tego = wyścig mokry (Silverstone), sesja pomijana
 RAIN_BUFFER_MIN = 20       # tyle minut po ostatniej próbce z deszczem tor uznaję za mokry
 DIST_TOL = 0.03           # okrążenie, którego dystans (speed_mean * czas) odbiega od mediany toru o > 3%, jest źle dopasowane
 MIN_LAP_SAMPLES = 100     # okrążenie ~90 s * 3.7 Hz = ~330 próbek, mniej = dziura w telemetrii
@@ -58,5 +63,6 @@ FORECAST_H_MAIN = 3           # horyzont używany w SHAP, segmentacji kierowców
 CLIFF_HORIZON = 5         # alarm = cliff w ciągu najbliższych tylu okrążeń
 CLIFF_MIN_POS = 10        # fold strojenia z mniejszą liczbą pozytywnych okrążeń w teście jest pomijany
 
-# wszystkie wyścigi niedzielne sezonu 2025 (bez sprintów i odwołanych); mokre: Melbourne, Silverstone, Spa, okrążenia nie-slickowe są odrzucane w features.py
+# wszystkie wyścigi niedzielne sezonu 2025 (bez sprintów i odwołanych); pipeline_full.py pomija sesje z lukami w API
+# (MIN_LAP_COVERAGE) i mokre (MAX_NONSLICK_SHARE), pozostałe okrążenia nie-slickowe odrzuca features.py
 YEAR = 2025

@@ -124,6 +124,20 @@ def cliff_sensitivity(df, jumps=(0.05, 0.10, 0.15, 0.20, 0.30)):
         ages = lab.filter(pl.col("event"))["cliff_age"]
         print(f"próg {s:.2f} s/okr.: cliff w {lab['event'].sum()}/{lab.height} stintów, "
               f"mediana wieku {ages.median() if len(ages) else None}")
+    confirm_sensitivity(df)
+
+
+def confirm_sensitivity(df, confirms=(3, 4, 5, 6)):
+    # efekt brzegowy etykiety: najbliższe dozwolone położenie załamania to confirm okrążeń przed końcem stintu,
+    # więc "ogon" = dystans do końca <= confirm + 1 (dwa najbliższe dozwolone położenia)
+    for c in confirms:
+        ev = label_stints(df, confirm=c).filter(pl.col("event"))
+        d = ev["stint_last_age"] - ev["cliff_age"]
+        if not ev.height:
+            print(f"confirm={c}: brak cliffów")
+            continue
+        print(f"confirm={c}: cliff w {ev.height} stintach, w ogonie (<= {c + 1} okr. do końca) {int((d <= c + 1).sum())} "
+              f"({100 * float((d <= c + 1).mean()):.0f}%), mediana dystansu do końca {d.median()}, mediana wieku {ev['cliff_age'].median()}")
 
 
 def drop_misaligned(df):

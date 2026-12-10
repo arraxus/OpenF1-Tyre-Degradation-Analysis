@@ -3,7 +3,7 @@ from datetime import timedelta
 import polars as pl
 from config import (FUEL_START_KG, FUEL_LOSS_S, SC_BUFFER_LAPS, PIT_BUFFER_LAPS,
                     MIN_LAP_SAMPLES, CORNER_SPEED_KMH, SC_PRE_LAPS, YELLOW_MAX_S, RAIN_BUFFER_MIN,
-                    GAP_CLIP_S, TRAFFIC_GAP_S, WEATHER_TOL_MIN)
+                    GAP_CLIP_S, TRAFFIC_GAP_S, WEATHER_TOL_MIN, SLOW_FACTOR, SLOW_SHARE, SLOW_MIN_CARS)
 from data_download import get_car_data, get_laps, get_stints, get_pit, get_weather, get_intervals, TS_FORMAT
 
 
@@ -34,6 +34,33 @@ def sc_intervals(rc):
     if start is not None:
         out.append((start, last))
     return out
+
+
+def neutral_laps(laps_list):
+    # okrążenia, na których >= SLOW_SHARE kierowców jedzie wolniej niż SLOW_FACTOR * własna mediana (SC/VSC także bez komunikatów w race_control)
+    rows = []
+    for laps in laps_list:
+        d = laps.filter(pl.col("lap_duration").is_not_null()) if not laps.is_empty() else laps
+        if d.height < 5:
+            continue
+        med = d["lap_duration"].median()
+        rows += [(n, x > SLOW_FACTOR * med) for n, x in zip(d["lap_number"], d["lap_duration"])]
+    if not rows:
+        return []
+    g = pl.DataFrame(rows, schema=["lap_number", "slow"], orient="row").group_by("lap_number").agg(
+        pl.col("slow").mean().alias("share"), pl.len().alias("n"))
+    return sorted(g.filter((pl.col("n") >= SLOW_MIN_CARS) & (pl.col("share") >= SLOW_SHARE))["lap_number"].to_list())
+
+
+def lap_runs(laps):
+    # ciągi kolejnych numerów okrążeń jako przedziały (start, koniec)
+    out = []
+    for n in laps:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return [tuple(r) for r in out]
 
 
 def yellow_intervals(rc):
@@ -86,9 +113,9 @@ def rain_intervals(weather):
     return [(a, b + timedelta(minutes=RAIN_BUFFER_MIN)) for a, b in out]
 
 
-def get_bad_laps(stints, race_control, pit, laps, weather):
+def get_bad_laps(stints, race_control, pit, laps, weather, slow=()):
     # numery okrążeń do odrzucenia, pogrupowane wg powodu (kolejność = priorytet przy liczeniu w diagnostyce)
-    why = {"out/in-lap": set(), "pit +-buf": set(), "SC/VSC": set(), "żółta flaga": set(), "deszcz": set()}
+    why = {"out/in-lap": set(), "pit +-buf": set(), "SC/VSC": set(), "tempo (SC)": set(), "żółta flaga": set(), "deszcz": set()}
     for row in stints.iter_rows(named=True):
         why["out/in-lap"].update([row["lap_start"], row["lap_end"]])
 
@@ -106,6 +133,9 @@ def get_bad_laps(stints, race_control, pit, laps, weather):
         win = lap_windows(laps)
         for y0, y1 in yellow_intervals(race_control):
             why["żółta flaga"].update(n for n, (a, b) in win.items() if a < y1 and b > y0)
+
+    for s, e in lap_runs(slow):
+        why["tempo (SC)"].update(range(s - SC_PRE_LAPS, e + SC_BUFFER_LAPS + 1))
 
     win = lap_windows(laps)
     for r0, r1 in rain_intervals(weather):
@@ -201,7 +231,7 @@ def lap_environment(session_key, driver_number, laps, weather):
 DIAG = []  # jeden wiersz na kierowcę i wyścig: ile okrążeń odpadło i dlaczego
 
 
-def process_driver(session_key, driver_number, race_control, total_race_laps):
+def process_driver(session_key, driver_number, race_control, total_race_laps, slow=()):
     d = dict(session_key=session_key, driver_number=driver_number, laps_api=0, status="ok")
     DIAG.append(d)
     car = get_car_data(session_key, driver_number)
@@ -215,7 +245,7 @@ def process_driver(session_key, driver_number, race_control, total_race_laps):
 
     laps = build_fuel_correction(laps, total_race_laps).with_columns(pl.col("lap_number").cast(pl.Int32))
     weather = get_weather(session_key)
-    why = get_bad_laps(stints, race_control, pit, laps, weather)
+    why = get_bad_laps(stints, race_control, pit, laps, weather, slow)
     env = lap_environment(session_key, driver_number, laps, weather)
     left = set(laps["lap_number"].to_list())
     d["laps_api"] = len(left)
