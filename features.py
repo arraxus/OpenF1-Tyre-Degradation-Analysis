@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 from config import (ROLL_LAPS, START_LAPS, MIN_STINT_LAPS, CLIFF_SLOPE_JUMP, CLIFF_CONFIRM_LAPS,
-                    CLIFF_MIN_SSE_GAIN, CLIFF_WARMUP_LAPS, DIST_TOL, FUEL_LOSS_S, CLIFF_MIN_PRE_SLOPE, BASE_BEST_LAPS, METADATA_EXCLUDE)
+                    CLIFF_MIN_SSE_GAIN, CLIFF_WARMUP_LAPS, DIST_TOL, FUEL_LOSS_S, CLIFF_MIN_PRE_SLOPE, METADATA_EXCLUDE)
 
 G = ["session_key", "driver_number", "stint_number"]
 COMPOUNDS = {"SOFT": 0, "MEDIUM": 1, "HARD": 2}
@@ -28,7 +28,7 @@ LAGS = ["ex_lag1", "ex_lag2", "ex_lag3"]
 
 def add_lag_features(df):
     # przyczynowe opóźnione nadwyżki: czas okrążenia t-k minus średnia z pierwszych START_LAPS okrążeń stintu
-    # (nie używam excess_s, bo jego baza = najszybsze okrążenia stintu zależy od przyszłości; punkt odniesienia
+    # (ten sam punkt odniesienia co excess_s; punkt odniesienia
     # dostępny dopiero od okrążenia START_LAPS, żeby nie zawierał czasu bieżącego okrążenia = celu)
     idx = pl.int_range(pl.len()).over(G)
     ref = pl.when(idx < START_LAPS).then(pl.col("lap_time_corr")).otherwise(None).mean().over(G)
@@ -61,7 +61,7 @@ def make_forecast_frame(df, h):
     # prognoza: wiersz = okrążenie t (cechy znane po jego zakończeniu), cel = excess_s tego samego stintu w okrążeniu t+h
     # (dokładnie h okrążeń wieku opony dalej; brak okrążenia t+h po filtrach = wiersz odpada)
     nxt = df.select(G + ["tyre_life", "excess_s"]).with_columns((pl.col("tyre_life") - h).alias("tyre_life")) \
-            .rename({"excess_s": "target_f"})
+            .rename({"excess_s": "target_f"}).drop_nulls("target_f")
     return df.join(nxt, on=G + ["tyre_life"], how="inner")
 
 
@@ -98,7 +98,8 @@ def label_stints(df, **kw):
         if len(x) < MIN_STINT_LAPS:
             continue
         f = fit_cliff(x, y, **kw)
-        base = float(np.median(np.sort(y)[:BASE_BEST_LAPS]))
+        # tempo bazowe = średnia z pierwszych START_LAPS zachowanych okrążeń stintu (przyczynowe, jak ex_*)
+        base = float(np.mean(y[:START_LAPS]))
         rows.append({**{k: g[k][0] for k in G}, "stint_laps": len(x), "stint_last_age": int(x[-1]),
                      "event": f["event"], "cliff_age": int(f["k"]) if f["event"] else None,
                      "cliff_slope_jump": f["b2"], "base_s": base})
@@ -111,8 +112,10 @@ def add_labels(df, **kw):
     short = df.select(G).unique().height - lab.height
     print(f"stinty z etykietą: {lab.height} (pominięto {short} za krótkich, < {MIN_STINT_LAPS} okrążeń), "
           f"z cliffem: {lab['event'].sum()} ({100 * lab['event'].mean():.0f}%), reszta cenzurowana")
-    return (df.join(lab, on=G, how="inner")
-              .with_columns((pl.col("lap_time_corr") - pl.col("base_s")).alias("excess_s"),
+    idx = pl.int_range(pl.len()).over(G)
+    return (df.sort(G + ["tyre_life"]).join(lab, on=G, how="inner", maintain_order="left")
+              .with_columns(pl.when(idx >= START_LAPS).then(pl.col("lap_time_corr") - pl.col("base_s"))
+                            .otherwise(None).alias("excess_s"),  # okrążenia bazy nie mają celu
                             (pl.col("cliff_age") - pl.col("tyre_life")).alias("laps_to_cliff"),
                             (pl.col("event") & (pl.col("tyre_life") >= pl.col("cliff_age"))).alias("in_cliff")))
 

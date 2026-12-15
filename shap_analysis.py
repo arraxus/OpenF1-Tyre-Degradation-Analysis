@@ -119,9 +119,6 @@ if __name__ == "__main__":
     sets = json.load(open(MODELS_DIR / "feature_sets.json"))
     df, _ = prepare(pl.read_parquet(FEATURES_FILE))
     te = chronological_split(df["race_date"].to_numpy())[-1][1]
-    for name in ("B", "C", "CWI"):
-        run_shap(df, "nowcast", name, sets["nowcast"][name], te, "zadanie bieżące")
-
     tag = f"forecast_h{FORECAST_H_MAIN}"
     dh = make_forecast_frame(df, FORECAST_H_MAIN).sort(SORT)
     te_f = chronological_split(dh["race_date"].to_numpy(), quiet=True)[-1][1]

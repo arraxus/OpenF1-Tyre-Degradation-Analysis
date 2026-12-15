@@ -42,7 +42,7 @@ CLIFF_CONFIRM_LAPS = 3    # tyle okrążeń po załamaniu potwierdza trend
 CLIFF_MIN_SSE_GAIN = 0.20 # względny spadek SSE względem prostej bez załamania
 CLIFF_WARMUP_LAPS = 4     # pierwsze okrążenia stintu (rozgrzanie opony) poza dopasowaniem
 CLIFF_MIN_PRE_SLOPE = -0.02  # s/okr. - przed cliffem czas nie może wyraźnie maleć (inaczej to V, nie cliff)
-BASE_BEST_LAPS = 3        # baza stintu = mediana tylu najszybszych okrążeń
+# BASE_BEST_LAPS usunięte: baza stintu = średnia z pierwszych START_LAPS okrążeń (features.label_stints)
 METADATA_EXCLUDE = {
     "session_key", "driver_number", "stint_number", "lap_number", "compound",
     "lap_time_corr", "fuel_mass_kg", "n_samples", "location", "gp_name", "driver",

@@ -136,8 +136,6 @@ def cliff_curves():
 if __name__ == "__main__":
     df, _ = prepare(pl.read_parquet(FEATURES_FILE))
     degradation(df)
-    corr(df)
-    forest()
     mae_horizon()
     forecast_fit()
     cliff_curves()
