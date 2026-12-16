@@ -2,7 +2,7 @@ import subprocess
 import sys
 from config import PROC
 
-# całość po kolei; pełny log trafia do data/processed/console_output.txt
+# cały potok po kolei, log do data/processed/console_output.txt
 STEPS = ["pipeline_full.py", "eda.py", "models.py", "plots.py", "shap_analysis.py"]
 
 with open(PROC / "console_output.txt", "w", encoding="utf-8") as log:
