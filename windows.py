@@ -175,7 +175,7 @@ def make_laps(car):
         pl.col("rpm").mean().alias("rpm_mean"), pl.col("rpm").std().alias("rpm_std"),
         thr.mean().alias("throttle_mean"), thr.std().alias("throttle_std"),
         (thr > 98).mean().alias("wot_pct"), ((thr > 5) & (thr <= 98)).mean().alias("part_throttle_pct"),
-        (br > 0).mean().alias("brake_pct"), ((br > 0) & (br.shift(1) <= 0)).sum().alias("brake_zones"),
+        (br > 0).mean().alias("brake_pct"), ((br > 0) & (br.shift(1, fill_value=0) <= 0)).sum().alias("brake_zones"),
         (pl.col("drs") >= 10).mean().alias("drs_pct"), (gear != gear.shift(1)).sum().alias("gear_changes"),
     ).filter(pl.col("n_samples") >= MIN_LAP_SAMPLES))
 

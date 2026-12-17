@@ -48,8 +48,9 @@ def cliff_curves():
         s, q = p[f"pred_{k}"].to_numpy(), p[f"cal_{k}"].to_numpy()
         pr, rc, _ = precision_recall_curve(y, s)
         ax[0].plot(rc, pr, label=f"{k} (AP {average_precision_score(y, s):.3f})")
-        idx = np.clip(np.digitize(q, np.quantile(q, np.linspace(0, 1, 9))[1:-1]), 0, 7)
-        xs, ys = [q[idx == b].mean() for b in range(8)], [y[idx == b].mean() for b in range(8)]
+        # przedziały kwantylowe; powtórzone krawędzie (mało różnych predykcji, np. A) scalone, puste pominięte
+        idx = np.digitize(q, np.unique(np.quantile(q, np.linspace(0, 1, 9))[1:-1]))
+        xs, ys = zip(*[(q[idx == b].mean(), y[idx == b].mean()) for b in np.unique(idx)])
         top = max(top, *xs, *ys)
         ax[1].plot(xs, ys, "o-", label=k)
     ax[0].axhline(y.mean(), color="k", ls=":", label="losowy")

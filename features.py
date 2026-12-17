@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 from config import (ROLL_LAPS, START_LAPS, MIN_STINT_LAPS, CLIFF_SLOPE_JUMP, CLIFF_MIN_PRE_SLOPE, CLIFF_CONFIRM_LAPS,
-                    CLIFF_MIN_SSE_GAIN, CLIFF_WARMUP_LAPS, DIST_TOL, FUEL_LOSS_S)
+                    CLIFF_MIN_SSE_GAIN, CLIFF_WARMUP_LAPS, DIST_TOL, FUEL_LOSS_S, BASE_MAX_SPAN)
 
 G = ["session_key", "driver_number", "stint_number"]
 COMPOUNDS = {"SOFT": 0, "MEDIUM": 1, "HARD": 2}
@@ -12,8 +12,9 @@ LAGS = ["ex_lag1", "ex_lag2", "ex_lag3"]
 ENV = ["track_temp_dstart", "gap_ahead", "gap_ahead_roll", "traffic_frac", "traffic_roll"]
 
 # wszystkie cechy okrążenia t liczone tylko z okrążeń <= t tego samego stintu
+# okna i opóźnienia po wieku opony, nie po wierszach: luka po SC/żółtej fladze nie skleja okrążeń sprzed i po niej
 idx = pl.int_range(pl.len()).over(G)
-roll = lambda c: pl.col(c).rolling_mean(ROLL_LAPS, min_samples=1).over(G)
+roll = lambda c: pl.col(c).rolling_mean_by("tyre_life", window_size=f"{ROLL_LAPS}i").over(G)
 start_mean = lambda c: pl.when(idx < START_LAPS).then(pl.col(c)).otherwise(None).mean().over(G)
 
 
@@ -25,10 +26,14 @@ def add_style_features(df):
 
 
 def add_lag_features(df):
-    # ex_now, ex_lag1-3: czas okrążenia t, t-1..t-3 minus baza stintu; od 4. okrążenia, żeby baza nie zawierała t
+    # ex_now, ex_lag1-3: czas okrążenia t, t-1..t-3 (po wieku opony; odrzucone okrążenie = brak) minus baza stintu;
+    # od 4. okrążenia, żeby baza nie zawierała t
     ref = pl.when(idx >= START_LAPS).then(start_mean("lap_time_corr")).otherwise(None)
-    return df.with_columns([(pl.col("lap_time_corr").shift(k).over(G) - ref).alias(f"ex_lag{k}") for k in (1, 2, 3)]
-                           + [(pl.col("lap_time_corr") - ref).alias("ex_now")])
+    for k in (1, 2, 3):
+        prev = df.select(*G, pl.col("tyre_life") + k, pl.col("lap_time_corr").alias(f"_t{k}"))
+        df = df.join(prev, on=G + ["tyre_life"], how="left", maintain_order="left")
+    return df.with_columns([(pl.col(f"_t{k}") - ref).alias(f"ex_lag{k}") for k in (1, 2, 3)]
+                           + [(pl.col("lap_time_corr") - ref).alias("ex_now")]).drop([f"_t{k}" for k in (1, 2, 3)])
 
 
 def add_env_features(df):
@@ -58,7 +63,8 @@ def label_stints(df, **kw):
     rows = []
     for g in df.sort(G + ["tyre_life"]).partition_by(G, maintain_order=True):
         x, y = g["tyre_life"].to_numpy().astype(float), g["lap_time_corr"].to_numpy().astype(float)
-        if len(x) < MIN_STINT_LAPS:
+        # baza z okrążeń rozrzuconych przez neutralizację nie jest tempem świeżej opony
+        if len(x) < MIN_STINT_LAPS or x[START_LAPS - 1] - x[0] > BASE_MAX_SPAN:
             continue
         f = fit_cliff(x, y, **kw)
         rows.append({**{k: g[k][0] for k in G}, "stint_laps": len(x), "stint_last_age": int(x[-1]),
@@ -78,15 +84,15 @@ def add_labels(df):
 
 
 def make_forecast_frame(df, h):
-    # wiersz = okrążenie t, cel = excess_s okrążenia t+h tego samego stintu (brak t+h = wiersz odpada)
+    # wiersz = okrążenie t z gotową bazą (ex_now), cel = excess_s okrążenia t+h tego samego stintu (brak t+h = wiersz odpada)
     nxt = (df.select(G + ["tyre_life", "excess_s"]).with_columns(pl.col("tyre_life") - h)
              .rename({"excess_s": "target_f"}).drop_nulls("target_f"))
-    return df.join(nxt, on=G + ["tyre_life"], how="inner")
+    return df.drop_nulls("ex_now").join(nxt, on=G + ["tyre_life"], how="inner")
 
 
 def make_cliff_frame(df, h):
-    # cel = 1, jeśli klif w okrążeniach t+1..t+h; okrążenia w klifie i po nim odpadają
-    return df.filter(~pl.col("in_cliff")).with_columns(
+    # cel = 1, jeśli klif w okrążeniach t+1..t+h; okrążenia bez bazy, w klifie i po nim odpadają
+    return df.drop_nulls("ex_now").filter(~pl.col("in_cliff")).with_columns(
         pl.col("laps_to_cliff").is_between(1, h).fill_null(False).cast(pl.Int8).alias("target_c"))
 
 

@@ -246,7 +246,8 @@ def main():
     pl.DataFrame({"y": y_te, **{f"pred_{k}": preds[k] for k in sc}, **{f"cal_{k}": cal[k] for k in sc}}
                  ).write_parquet(MODELS_DIR / "test_preds_cliff.parquet")
 
-    json.dump(allsets, open(MODELS_DIR / "feature_sets.json", "w"), ensure_ascii=False, indent=1)
+    with open(MODELS_DIR / "feature_sets.json", "w") as f:
+        json.dump(allsets, f, ensure_ascii=False, indent=1)
     for rows, name in [(RESULTS, "results_all"), (DIFFS, "results_diffs"), (RES_C, "results_cliff"),
                        (DIFF_C, "results_cliff_diffs"), (HYPER, "hyperparams")]:
         pl.DataFrame(rows).write_csv(PROC / f"{name}.csv")

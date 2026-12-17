@@ -36,6 +36,30 @@ def run_shap(df, tag, name, cols, title, unit="s", plot=False):
         shap.summary_plot(sv, X, feature_names=cols, show=False, max_display=15)
         plt.title(f"SHAP, {title}, zestaw {name}")
         save(f"shap_{tag}_{name}.png")
+    return sv, X
+
+
+def ex_now_dependence(sv, X, cols, tag, name):
+    # zależność SHAP(ex_now) od ex_now: jeśli prawie liniowa, model liniowy (Ridge) wystarcza
+    i = cols.index("ex_now")
+    x, y = X[:, i], sv[:, i]
+    ok = np.isfinite(x)
+    a, b = np.polyfit(x[ok], y[ok], 1)
+    r2 = 1 - ((y[ok] - (a * x[ok] + b)) ** 2).sum() / ((y[ok] - y[ok].mean()) ** 2).sum()
+    lo, hi = np.percentile(x[ok], [1, 99])
+    mid = (x >= lo) & (x <= hi)
+    a2, b2 = np.polyfit(x[mid], y[mid], 1)
+    r2m = 1 - ((y[mid] - (a2 * x[mid] + b2)) ** 2).sum() / ((y[mid] - y[mid].mean()) ** 2).sum()
+    print(f"\nSHAP(ex_now) vs ex_now, zestaw {name}: nachylenie {a:.3f}, R^2 prostej {r2:.3f}; "
+          f"w przedziale 1-99 perc. [{lo:.2f}; {hi:.2f}] s: nachylenie {a2:.3f}, R^2 {r2m:.3f}")
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.scatter(x, y, s=3, alpha=0.3)
+    xs = np.linspace(lo, hi, 2)
+    ax.plot(xs, a2 * xs + b2, "r--", lw=1, label=f"prosta, R² = {r2m:.2f}")
+    ax.set(xlim=(lo, hi), xlabel="ex_now [s]", ylabel="SHAP(ex_now) [s]", title=f"Zależność od ex_now, zestaw {name}, h={FORECAST_H_MAIN}")
+    ax.legend()
+    ax.grid(alpha=0.3)
+    save(f"shap_dep_ex_now_{tag}_{name}.png")
 
 
 def median_pick(st, col):
@@ -103,7 +127,9 @@ if __name__ == "__main__":
     tag = f"forecast_h{FORECAST_H_MAIN}"
     dh = test(make_forecast_frame(df, FORECAST_H_MAIN).sort(SORT))
     for name in ("T", "PT", "PTWI"):
-        run_shap(dh, tag, name, sets[tag][name], f"prognoza h={FORECAST_H_MAIN}", plot=name == "PTWI")
+        sv, X = run_shap(dh, tag, name, sets[tag][name], f"prognoza h={FORECAST_H_MAIN}", plot=name == "PTWI")
+        if name == "PT":
+            ex_now_dependence(sv, X, sets[tag][name], tag, name)
     live_feed(dh, tag, sets[tag]["PT"], FORECAST_H_MAIN)
 
     ctag = f"cliff_h{CLIFF_HORIZON}"

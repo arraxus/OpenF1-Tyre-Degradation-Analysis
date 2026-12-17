@@ -102,6 +102,20 @@ def degradation(df):
     save("degradation_by_compound.png")
 
 
+def negative_excess(df):
+    # stinty z ujemną medianą nadwyżki: baza z 3 pierwszych okrążeń wolniejsza niż reszta stintu (dogrzewanie, ruch)
+    e = df.filter(pl.col("excess_s").is_not_null())
+    st = e.group_by(G).agg(pl.col("excess_s").median().alias("m"), pl.col("compound").first())
+    print(f"\nokrążenia z excess_s < 0: {100 * float((e['excess_s'] < 0).mean()):.0f}%; "
+          f"stinty z medianą excess_s < 0: {int((st['m'] < 0).sum())}/{st.height} ({100 * float((st['m'] < 0).mean()):.0f}%)")
+    print(st.group_by("compound").agg((100 * (pl.col("m") < 0).mean()).round(0).alias("%_stintow_ujemnych")).sort("compound"))
+    # czy pierwsze okrążenie bazy jest najwolniejsze z trzech (opona jeszcze się nagrzewa)
+    b = df.sort(G + ["tyre_life"]).group_by(G, maintain_order=True).agg(pl.col("lap_time_corr").head(3))
+    b = b.filter(pl.col("lap_time_corr").list.len() == 3)
+    slow1 = b.select(pl.col("lap_time_corr").list.arg_max() == 0).to_series()
+    print(f"pierwsze okrążenie bazy najwolniejsze z trzech: {100 * float(slow1.mean()):.0f}% stintów")
+
+
 def within_stint_corr(df, cols, dropna=False):
     # korelacja z czasem okrążenia po odjęciu średnich stintu
     d = df.select(G + cols + ["lap_time_corr"])
@@ -122,6 +136,7 @@ if __name__ == "__main__":
     plot_stint_labels(df, st)
     kaplan_meier(st)
     degradation(df)
+    negative_excess(df)
     # speed_mean * czas = długość toru: jeśli stała, speed_mean to przekształcony czas okrążenia
     dist = df.with_columns((pl.col("speed_mean") / 3.6 * (pl.col("lap_time_corr") + pl.col("fuel_mass_kg") * FUEL_LOSS_S)).alias("d"))
     print(dist.group_by("gp_name", maintain_order=True).agg((100 * pl.col("d").std() / pl.col("d").mean()).round(2).alias("CV_dystansu_%")))

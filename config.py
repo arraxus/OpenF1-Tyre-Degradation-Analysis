@@ -36,6 +36,7 @@ WEATHER_TOL_MIN = 10       # najstarsza próbka pogody przypisywana okrążeniu
 # cechy i klif (features.py)
 ROLL_LAPS = 3              # średnia krocząca, z bieżącym okrążeniem
 START_LAPS = 3             # okrążenia bazy stintu (cechy *_dstart, ex_*, excess_s)
+BASE_MAX_SPAN = 4          # okrążenia bazy rozrzucone na więcej niż tyle okrążeń wieku = stint odpada
 MIN_STINT_LAPS = 8
 CLIFF_SLOPE_JUMP = 0.15    # s/okr., minimalny wzrost nachylenia
 CLIFF_MIN_PRE_SLOPE = -0.02  # przed klifem czas nie może wyraźnie maleć
