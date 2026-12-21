@@ -14,7 +14,7 @@ def get(endpoint, params):
     key = "_".join([endpoint] + [f"{k}-{v}" for k, v in sorted(params.items())])
     cache = RAW / f"{key}.json"
     if cache.exists():
-        return json.loads(cache.read_text())
+        return json.loads(cache.read_text(encoding="utf-8"))
     for _ in range(5):
         _limiter.wait()
         try:
@@ -29,7 +29,7 @@ def get(endpoint, params):
         except (requests.RequestException, ValueError) as e:
             print(f"błąd {endpoint} {params}: {e}")
             return []
-        cache.write_text(json.dumps(data))
+        cache.write_text(json.dumps(data), encoding="utf-8")
         return data
     return []
 

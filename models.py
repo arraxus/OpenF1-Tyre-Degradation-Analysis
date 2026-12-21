@@ -12,7 +12,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from config import (PROC, MODELS_DIR, FEATURES_FILE, N_SPLITS, OPTUNA_TRIALS, RANDOM_STATE, FORECAST_HORIZONS,
-                    FORECAST_H_MAIN, CLIFF_HORIZON, CLIFF_MIN_POS)
+                    FORECAST_H_MAIN, CLIFF_HORIZON, CLIFF_MIN_POS, ALARM_MAX_FA)
 from features import STYLE, ENV, LAGS, G, make_forecast_frame, make_cliff_frame
 
 warnings.filterwarnings("ignore")
@@ -24,7 +24,9 @@ SORT = ["race_date", "driver_number", "stint_number", "tyre_life"]
 REG = dict(objective="reg:absoluteerror", eval_metric="mae", random_state=RANDOM_STATE, tree_method="hist", verbosity=0)
 CLS = dict(objective="binary:logistic", eval_metric="logloss", random_state=RANDOM_STATE, tree_method="hist", verbosity=0)
 SETS_CLIFF = ("A", "P", "PT", "PTWI")
-RESULTS, DIFFS, RES_C, DIFF_C, HYPER = [], [], [], [], []
+AUX_SETS = ("A", "P", "PT")   # modele pomocnicze na tych zestawach: czy kolejność A < P ≈ PT nie jest własnością XGBoost
+ALPHAS = 10.0 ** np.arange(-2, 3.5, 0.5)   # siatka alfa Ridge i 1/C regresji logistycznej, wybór na foldach strojenia
+RESULTS, DIFFS, RES_C, DIFF_C, HYPER, ALARM = [], [], [], [], [], []
 imp = lambda: SimpleImputer(strategy="median")
 
 
@@ -105,7 +107,7 @@ def persistence(df, y, tr, te):
     return np.where(np.isfinite(ex[te]), ex[te] + shift, np.median(y[tr]))
 
 
-def evaluate_forecast(df, sets, tag, diffs):
+def evaluate_forecast(df, sets, tag, diffs, aux=True):
     print(f"\n{'=' * 100}\nPROGNOZA {tag}\n{'=' * 100}")
     splits = chronological_split(df["race_date"].to_numpy())
     tr, te = splits[-1]
@@ -122,19 +124,27 @@ def evaluate_forecast(df, sets, tag, diffs):
         HYPER.append(dict(zadanie=tag, zestaw=name, kryterium=tuned, **hp))
         print(f"Zestaw {name}: MAE strojenia {tuned:.3f} s, {len(cols)} cech")
 
-    # modele pomocnicze na PT, stałe hiperparametry: MAE po foldach, predykcja z ostatniego
-    Xb = df.select(sets["PT"]).to_numpy().astype(np.float32)
-    aux = {"Ridge": lambda: make_pipeline(imp(), StandardScaler(), Ridge(alpha=10.0)),
-           "MLP (64-32)": lambda: make_pipeline(imp(), StandardScaler(), MLPRegressor(
-               hidden_layer_sizes=(64, 32), alpha=0.01, batch_size=256, max_iter=200, early_stopping=True, random_state=RANDOM_STATE)),
-           "Drzewo (gł. 4)": lambda: make_pipeline(imp(), DecisionTreeRegressor(max_depth=4, min_samples_leaf=50, random_state=RANDOM_STATE))}
-    print("\nModele pomocnicze (PT), MAE po foldach: średnia ± odch. (ostatni)")
-    for name, make in aux.items():
-        maes = []
-        for a, b in splits:
-            preds[name] = make().fit(Xb[a], y[a]).predict(Xb[b])
-            maes.append(mean_absolute_error(y[b], preds[name]))
-        print(f"  {name:<16}{np.mean(maes):.3f} ± {np.std(maes):.3f} ({maes[-1]:.3f})")
+    # modele pomocnicze na A, P i PT: Ridge z alfa wybraną na foldach strojenia (MAE), MLP i drzewo niestrojone
+    # (stałe hiperparametry); MAE po foldach, predykcja z ostatniego
+    if aux:
+        mlp = lambda: make_pipeline(imp(), StandardScaler(), MLPRegressor(
+            hidden_layer_sizes=(64, 32), alpha=0.01, batch_size=256, max_iter=200, early_stopping=True, random_state=RANDOM_STATE))
+        tree = lambda: make_pipeline(imp(), DecisionTreeRegressor(max_depth=4, min_samples_leaf=50, random_state=RANDOM_STATE))
+        print("\nModele pomocnicze, MAE po foldach: średnia ± odch. (ostatni)")
+        for sname in [k for k in AUX_SETS if k in sets]:
+            Xb = df.select(sets[sname]).to_numpy().astype(np.float32)
+            ridge = lambda al: make_pipeline(imp(), StandardScaler(), Ridge(alpha=al))
+            alpha = min(ALPHAS, key=lambda al: np.mean([mean_absolute_error(y[b], ridge(al).fit(Xb[a], y[a]).predict(Xb[b]))
+                                                        for a, b in splits[:-1]]))
+            for algo, make in {"Ridge": lambda: ridge(alpha), "MLP (64-32)": mlp, "Drzewo (gł. 4)": tree}.items():
+                k, maes = f"{algo} [{sname}]", []
+                for a, b in splits:
+                    preds[k] = make().fit(Xb[a], y[a]).predict(Xb[b])
+                    maes.append(mean_absolute_error(y[b], preds[k]))
+                extra = f", alfa {alpha:g}" if algo == "Ridge" else ""
+                print(f"  {k:<22}{np.mean(maes):.3f} ± {np.std(maes):.3f} ({maes[-1]:.3f}){extra}")
+        diffs = diffs + [(f"{algo} [{a}]", f"{algo} [{c}]", f"{algo}: {c}-{a}") for algo in ("Ridge", "MLP (64-32)", "Drzewo (gł. 4)")
+                         for a, c in (("A", "P"), ("P", "PT")) if f"{algo} [{c}]" in preds]
 
     bs = boot(df[te], y_te, preds, {"mae": mean_absolute_error})
     print(f"\nTEST ({len(te)} okr., {df[te].select(G).unique().height} stintów), 95% CI z bootstrapu po stintach")
@@ -142,14 +152,14 @@ def evaluate_forecast(df, sets, tag, diffs):
         m, (lo, hi) = mean_absolute_error(y_te, p), ci(bs[k]["mae"])
         print(f"{k:<16}{m:>7.3f}  [{lo:.3f}; {hi:.3f}]")
         RESULTS.append(dict(zadanie=tag, model=k, mae=m, mae_lo=lo, mae_hi=hi, n_okr=len(te)))
-    print("\nRÓŻNICE MAE (ujemna = lepszy pierwszy)")
+    # różnica = różnica estymat punktowych na pełnym teście (zgodna z tabelą MAE), przedział ze sparowanego bootstrapu
+    print("\nRÓŻNICE MAE (ujemna = lepszy pierwszy): estymata punktowa [95% CI]")
     for a, c, what in diffs:
-        d = bs[c]["mae"] - bs[a]["mae"]
-        lo, hi = ci(d)
-        print(f"{what:<45}{d.mean():+.3f} [{lo:+.3f}; {hi:+.3f}]")
-        DIFFS.append(dict(zadanie=tag, opis=what, dmae=d.mean(), dmae_lo=lo, dmae_hi=hi))
+        d, (lo, hi) = mean_absolute_error(y_te, preds[c]) - mean_absolute_error(y_te, preds[a]), ci(bs[c]["mae"] - bs[a]["mae"])
+        print(f"{what:<45}{d:+.3f} [{lo:+.3f}; {hi:+.3f}]")
+        DIFFS.append(dict(zadanie=tag, opis=what, a=a, b=c, dmae=d, dmae_lo=lo, dmae_hi=hi))
 
-    show = ["stała", "persystencja", "P", "PT", "PTWI", "Ridge"]
+    show = [k for k in ("stała", "persystencja", "P", "PT", "PTWI", "Ridge [PT]") if k in preds]
     gp = df[te]["gp_name"].to_numpy()
     print(f"\nTEST per GP, MAE [s]\n{'GP':<14}{'n':>6}{'std y':>7}" + "".join(f"{k:>14}" for k in show))
     for g in np.unique(gp):
@@ -165,7 +175,15 @@ def platt(oos, p_te):
     return LogisticRegression(C=1e6).fit(lg(oos[1]), oos[0]).predict_proba(lg(p_te))[:, 1]
 
 
-def evaluate_cliff(df, sets, tag, diffs):
+def fa_threshold(y, p, max_fa=ALARM_MAX_FA):
+    # najniższy próg, przy którym odsetek okrążeń bez klifu z alarmem (p >= próg) nie przekracza max_fa
+    neg = np.sort(p[y == 0])
+    u = np.unique(p)
+    fa = 1 - np.searchsorted(neg, u, side="left") / len(neg)
+    return float(u[np.argmax(fa <= max_fa)])
+
+
+def evaluate_cliff(df, sets, tag, diffs, aux=True, spw=False):
     print(f"\n{'=' * 100}\nOSTRZEGANIE PRZED KLIFEM {tag}\n{'=' * 100}")
     splits = chronological_split(df["race_date"].to_numpy())
     tr, te = splits[-1]
@@ -177,7 +195,9 @@ def evaluate_cliff(df, sets, tag, diffs):
     preds, cal, thr = {"częstość (trening)": np.full(len(te), y[tr].mean())}, {}, {}
     for name, cols in sets.items():
         X = df.select(cols).to_numpy().astype(np.float32)
-        fit = lambda p, a: xgb.XGBClassifier(**p, **CLS).fit(X[a], y[a])
+        # spw: waga klasy pozytywnej = neg/poz w treningu danego dopasowania (wariant B4b)
+        w = lambda a: dict(scale_pos_weight=float((y[a] == 0).sum() / max(y[a].sum(), 1))) if spw else {}
+        fit = lambda p, a: xgb.XGBClassifier(**p, **CLS, **w(a)).fit(X[a], y[a])
         hp, tuned = tune(lambda t: float(np.mean([average_precision_score(y[b], fit(space(t, 4), a).predict_proba(X[b])[:, 1])
                                                   for a, b in folds])), "maximize")
         m = fit(hp, tr)
@@ -188,12 +208,22 @@ def evaluate_cliff(df, sets, tag, diffs):
         oos = [np.concatenate(v) for v in zip(*[(y[b], fit(hp, a).predict_proba(X[b])[:, 1]) for a, b in folds])]
         cal[name] = platt(oos, preds[name])
         pr, rc, th = precision_recall_curve(*oos)
-        thr[name] = float(th[np.argmax(2 * pr[:-1] * rc[:-1] / np.maximum(pr[:-1] + rc[:-1], 1e-9))])
+        thr[name] = {"max F1": float(th[np.argmax(2 * pr[:-1] * rc[:-1] / np.maximum(pr[:-1] + rc[:-1], 1e-9))]),
+                     f"FA <= {100 * ALARM_MAX_FA:g}/100": fa_threshold(*oos)}
         print(f"Zestaw {name}: AP strojenia {tuned:.3f}, {len(cols)} cech")
-    Xb = df.select(sets["PT"]).to_numpy().astype(np.float32)
-    for name, m in {"Regresja logistyczna": make_pipeline(imp(), StandardScaler(), LogisticRegression(C=0.1, max_iter=500)),
-                    "Drzewo (gł. 4)": make_pipeline(imp(), DecisionTreeClassifier(max_depth=4, min_samples_leaf=50, random_state=RANDOM_STATE))}.items():
-        preds[name] = m.fit(Xb[tr], y[tr]).predict_proba(Xb[te])[:, 1]
+    # modele pomocnicze na A, P i PT: regresja logistyczna z C wybranym na foldach strojenia (AP), drzewo niestrojone
+    if aux:
+        tree = lambda: make_pipeline(imp(), DecisionTreeClassifier(max_depth=4, min_samples_leaf=50, random_state=RANDOM_STATE))
+        for sname in [k for k in AUX_SETS if k in sets]:
+            Xb = df.select(sets[sname]).to_numpy().astype(np.float32)
+            lr = lambda al: make_pipeline(imp(), StandardScaler(), LogisticRegression(C=1 / al, max_iter=1000))
+            alpha = max(ALPHAS, key=lambda al: np.mean([average_precision_score(y[b], lr(al).fit(Xb[a], y[a]).predict_proba(Xb[b])[:, 1])
+                                                        for a, b in folds]))
+            print(f"Regresja logistyczna [{sname}]: C = {1 / alpha:g}")
+            for algo, make in {"Regresja logistyczna": lambda: lr(alpha), "Drzewo (gł. 4)": tree}.items():
+                preds[f"{algo} [{sname}]"] = make().fit(Xb[tr], y[tr]).predict_proba(Xb[te])[:, 1]
+        diffs = diffs + [(f"{algo} [{a}]", f"{algo} [{c}]", f"{algo}: {c}-{a}") for algo in ("Regresja logistyczna", "Drzewo (gł. 4)")
+                         for a, c in (("A", "P"), ("P", "PT")) if f"{algo} [{c}]" in preds]
 
     bs = boot(df[te], y_te, preds, {"ap": average_precision_score, "auc": roc_auc_score})
     print(f"\nTEST ({len(te)} okr., pozytywnych {100 * y_te.mean():.1f}%)\n{'model':<22}{'AP':>7}{'95% CI':>18}{'AUC':>7}{'95% CI':>18}{'Brier':>8}{'Platt':>8}")
@@ -204,21 +234,27 @@ def evaluate_cliff(df, sets, tag, diffs):
         print(f"{k:<22}{ap:>7.3f}{f'[{al:.3f}; {ah:.3f}]':>18}{auc:>7.3f}{f'[{ul:.3f}; {uh:.3f}]':>18}{br:>8.4f}{bp:>8}")
         RES_C.append(dict(zadanie=tag, model=k, ap=ap, ap_lo=al, ap_hi=ah, auc=auc, auc_lo=ul, auc_hi=uh, brier=br,
                           n_okr=len(te), n_poz=int(y_te.sum())))
-    print("\nRÓŻNICE (dodatnia = lepszy pierwszy)")
+    # różnica = różnica estymat punktowych na pełnym teście (zgodna z tabelą AP/AUC), przedział ze sparowanego bootstrapu
+    print("\nRÓŻNICE (dodatnia = lepszy pierwszy): estymata punktowa [95% CI]")
     for a, c, what in diffs:
-        da, du = bs[c]["ap"] - bs[a]["ap"], bs[c]["auc"] - bs[a]["auc"]
-        (al, ah), (ul, uh) = ci(da), ci(du)
-        print(f"{what:<45} dAP {np.nanmean(da):+.3f} [{al:+.3f}; {ah:+.3f}]   dAUC {np.nanmean(du):+.3f} [{ul:+.3f}; {uh:+.3f}]")
-        DIFF_C.append(dict(zadanie=tag, opis=what, dap=np.nanmean(da), dap_lo=al, dap_hi=ah, dauc=np.nanmean(du), dauc_lo=ul, dauc_hi=uh))
+        (al, ah), (ul, uh) = ci(bs[c]["ap"] - bs[a]["ap"]), ci(bs[c]["auc"] - bs[a]["auc"])
+        dap = average_precision_score(y_te, preds[c]) - average_precision_score(y_te, preds[a])
+        dauc = roc_auc_score(y_te, preds[c]) - roc_auc_score(y_te, preds[a])
+        print(f"{what:<45} dAP {dap:+.3f} [{al:+.3f}; {ah:+.3f}]   dAUC {dauc:+.3f} [{ul:+.3f}; {uh:+.3f}]")
+        DIFF_C.append(dict(zadanie=tag, opis=what, a=a, b=c, dap=dap, dap_lo=al, dap_hi=ah, dauc=dauc, dauc_lo=ul, dauc_hi=uh))
 
-    print(f"\nALARM (próg = max F1 na foldach strojenia)\n{'zestaw':<8}{'próg':>7}{'precyzja':>10}{'czułość':>9}{'wykryte':>10}{'FA/100 okr.':>13}")
     ev = np.unique(stint[y_te == 1])
-    for name in sets:
-        al = preds[name] >= thr[name]
-        tp = int((al & (y_te == 1)).sum())
-        hit = sum(bool((al & (y_te == 1) & (stint == s)).any()) for s in ev)
-        print(f"{name:<8}{thr[name]:>7.2f}{tp / max(al.sum(), 1):>10.2f}{tp / y_te.sum():>9.2f}{f'{hit}/{len(ev)}':>10}"
-              f"{100 * (al & (y_te == 0)).sum() / (y_te == 0).sum():>13.1f}")
+    for rule in next(iter(thr.values())):
+        print(f"\nALARM (próg: {rule} na foldach strojenia)\n{'zestaw':<8}{'próg':>7}{'precyzja':>10}{'czułość':>9}{'wykryte':>10}{'FA/100 okr.':>13}")
+        for name in sets:
+            t = thr[name][rule]
+            al = preds[name] >= t
+            tp = int((al & (y_te == 1)).sum())
+            hit = sum(bool((al & (y_te == 1) & (stint == s)).any()) for s in ev)
+            fa = 100 * (al & (y_te == 0)).sum() / (y_te == 0).sum()
+            print(f"{name:<8}{t:>7.3f}{tp / max(al.sum(), 1):>10.2f}{tp / y_te.sum():>9.2f}{f'{hit}/{len(ev)}':>10}{fa:>13.1f}")
+            ALARM.append(dict(zadanie=tag, regula=rule, zestaw=name, prog=t, precyzja=tp / max(al.sum(), 1), czulosc=tp / y_te.sum(),
+                              wykryte=hit, stinty_z_klifem=len(ev), fa_100=fa))
     return te, preds, cal, y_te
 
 
@@ -247,10 +283,10 @@ def main():
     pl.DataFrame({"y": y_te, **{f"pred_{k}": preds[k] for k in sc}, **{f"cal_{k}": cal[k] for k in sc}}
                  ).write_parquet(MODELS_DIR / "test_preds_cliff.parquet")
 
-    with open(MODELS_DIR / "feature_sets.json", "w") as f:
+    with open(MODELS_DIR / "feature_sets.json", "w", encoding="utf-8") as f:
         json.dump(allsets, f, ensure_ascii=False, indent=1)
     for rows, name in [(RESULTS, "results_all"), (DIFFS, "results_diffs"), (RES_C, "results_cliff"),
-                       (DIFF_C, "results_cliff_diffs"), (HYPER, "hyperparams")]:
+                       (DIFF_C, "results_cliff_diffs"), (ALARM, "results_cliff_alarm"), (HYPER, "hyperparams")]:
         pl.DataFrame(rows).write_csv(PROC / f"{name}.csv")
     print(f"Zapisano wyniki w {PROC}")
 

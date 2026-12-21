@@ -36,6 +36,8 @@ WEATHER_TOL_MIN = 10       # najstarsza próbka pogody przypisywana okrążeniu
 # cechy i klif (features.py)
 ROLL_LAPS = 3              # średnia krocząca, z bieżącym okrążeniem
 START_LAPS = 3             # okrążenia bazy stintu (cechy *_dstart, ex_*, excess_s)
+BASE_FIRST = 0             # pierwsze okrążenie bazy (0 = pierwsze zachowane); baza = okrążenia BASE_FIRST..START_LAPS-1
+BASE_AGG = "mean"          # mean / median / min z okrążeń bazy (warianty w sensitivity.py)
 BASE_MAX_SPAN = 4          # okrążenia bazy rozrzucone na więcej niż tyle okrążeń wieku = stint odpada
 MIN_STINT_LAPS = 8
 CLIFF_SLOPE_JUMP = 0.15    # s/okr., minimalny wzrost nachylenia
@@ -43,6 +45,7 @@ CLIFF_MIN_PRE_SLOPE = -0.02  # przed klifem czas nie może wyraźnie maleć
 CLIFF_CONFIRM_LAPS = 3     # okrążenia po klifie potwierdzające trend
 CLIFF_MIN_SSE_GAIN = 0.20  # względny spadek SSE wobec jednej prostej
 CLIFF_WARMUP_LAPS = 4      # rozgrzewanie opony, poza dopasowaniem
+CLIFF_MIN_LEVEL = None     # s; jeśli liczba: średni czas po klifie >= baza + tyle i > mediana sprzed klifu (wariant 0.3)
 
 # modele (models.py)
 N_SPLITS = 3
@@ -52,3 +55,4 @@ FORECAST_HORIZONS = (1, 3, 5)
 FORECAST_H_MAIN = 3        # horyzont do SHAP i symulacji
 CLIFF_HORIZON = 5          # alarm = klif w ciągu tylu okrążeń
 CLIFF_MIN_POS = 10         # fold strojenia z mniejszą liczbą pozytywnych w teście odpada
+ALARM_MAX_FA = 0.05        # drugi próg alarmu: najwyżej 5 fałszywych alarmów na 100 okrążeń bez klifu (foldy strojenia)

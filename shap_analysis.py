@@ -78,7 +78,7 @@ def stints(test):
     return test.group_by(G).agg(pl.len().alias("n"), pl.col("event", "cliff_age", "driver", "gp_name", "compound").first())
 
 
-def live_feed(df, tag, cols, h):
+def replay_stint(df, tag, cols, h):
     # prognoza okrążenie po okrążeniu na stintach z wyścigów testowych: o medianie długości, z klifem i bez
     b, st = booster(tag, "PT"), stints(df)
     for p in median_pick(st.filter("event"), "n") + median_pick(st.filter(~pl.col("event")), "n"):
@@ -86,7 +86,7 @@ def live_feed(df, tag, cols, h):
         pred, age, y = predict(b, s, cols), s["tyre_life"].to_numpy(), s["target_f"].to_numpy()
         err = np.abs(pred - y)
         name = f"{p['driver']} | {p['gp_name']} | {p['compound']} | stint {p['stint_number']}"
-        print(f"\nLIVE FEED: {name} | klif: {p['cliff_age'] if p['event'] else 'brak'}\n{'wiek t':>7}{'cel t+h':>9}{'prognoza':>10}{'błąd':>7}")
+        print(f"\nREPLAY: {name} | klif: {p['cliff_age'] if p['event'] else 'brak'}\n{'wiek t':>7}{'cel t+h':>9}{'prognoza':>10}{'błąd':>7}")
         for row in zip(age, y, pred, err):
             print(f"{row[0]:>7}{row[1]:>9.2f}{row[2]:>10.2f}{row[3]:>7.2f}")
         print(f"MAE stintu: {err.mean():.3f} s")
@@ -98,10 +98,10 @@ def live_feed(df, tag, cols, h):
         ax.set(xlabel="Wiek opony [okrążenia]", ylabel="Nadwyżka czasu okrążenia [s]", title=name)
         ax.legend(fontsize=8)
         ax.grid(alpha=0.3)
-        save(f"livefeed_{p['gp_name'].replace(' ', '_')}_{p['driver']}_stint{p['stint_number']}.png")
+        save(f"replay_{p['gp_name'].replace(' ', '_')}_{p['driver']}_stint{p['stint_number']}.png")
 
 
-def cliff_feed(df, tag, cols):
+def replay_cliff(df, tag, cols):
     # P(klif w ciągu CLIFF_HORIZON okr.) na stintach z klifem o medianie wieku klifu
     b, picks = booster(tag, "PTWI"), median_pick(stints(df).filter("event"), "cliff_age")
     fig, axes = plt.subplots(len(picks), 1, figsize=(10, 2.6 * len(picks)), squeeze=False)
@@ -109,7 +109,7 @@ def cliff_feed(df, tag, cols):
         s = stint_of(df, p)
         pr, age = predict(b, s, cols), s["tyre_life"].to_numpy()
         win = age >= p["cliff_age"] - CLIFF_HORIZON
-        print(f"CLIFF FEED {p['driver']} {p['gp_name']} stint {p['stint_number']}: klif {p['cliff_age']}, "
+        print(f"REPLAY CLIFF {p['driver']} {p['gp_name']} stint {p['stint_number']}: klif {p['cliff_age']}, "
               f"max P w oknie {pr[win].max():.2f}, wcześniej {pr[~win].max() if (~win).any() else float('nan'):.2f}")
         ax.plot(age, pr, "o-", ms=3, color="#1f77b4")
         ax.axvline(p["cliff_age"], color="#d62728", ls="--")
@@ -118,11 +118,11 @@ def cliff_feed(df, tag, cols):
                title=f"{p['driver']} | {p['gp_name']} | {p['compound']} | stint {p['stint_number']} | klif w wieku {p['cliff_age']}")
         ax.grid(alpha=0.3)
     axes[-1, 0].set_xlabel("Wiek opony [okrążenia]")
-    save(f"cliff_feed_{tag}.png")
+    save(f"replay_{tag}.png")
 
 
 if __name__ == "__main__":
-    sets = json.load(open(MODELS_DIR / "feature_sets.json"))
+    sets = json.load(open(MODELS_DIR / "feature_sets.json", encoding="utf-8"))
     df = pl.read_parquet(FEATURES_FILE).sort(SORT)
     test = lambda d: d[chronological_split(d["race_date"].to_numpy(), quiet=True)[-1][1]]
 
@@ -132,9 +132,9 @@ if __name__ == "__main__":
         sv, X = run_shap(dh, tag, name, sets[tag][name], f"prognoza h={FORECAST_H_MAIN}", plot=name == "PTWI")
         if name == "PT":
             ex_now_dependence(sv, X, sets[tag][name], tag, name)
-    live_feed(dh, tag, sets[tag]["PT"], FORECAST_H_MAIN)
+    replay_stint(dh, tag, sets[tag]["PT"], FORECAST_H_MAIN)
 
     ctag = f"cliff_h{CLIFF_HORIZON}"
     dc = test(make_cliff_frame(df, CLIFF_HORIZON).sort(SORT))
     run_shap(dc, ctag, "PTWI", sets[ctag]["PTWI"], "ostrzeganie przed klifem", unit="log-odds")
-    cliff_feed(dc, ctag, sets[ctag]["PTWI"])
+    replay_cliff(dc, ctag, sets[ctag]["PTWI"])
