@@ -28,9 +28,11 @@ def run_shap(df, tag, name, cols, title, unit="s", plot=False):
     X = df.select(cols).to_numpy().astype(np.float32)
     sv = shap.TreeExplainer(booster(tag, name)).shap_values(X)
     imp = np.abs(sv).mean(axis=0)
-    print(f"\nSHAP, {title}, zestaw {name}; średnie |SHAP| [{unit}], top 12:")
+    print(f"\nSHAP, {title}, zestaw {name}; średnie |SHAP| [{unit}], top 12 (r = korelacja wartości cechy z jej SHAP, kierunek wpływu):")
     for i in np.argsort(imp)[::-1][:12]:
-        print(f"  {cols[i]:<28}{imp[i]:.3f}")
+        ok = np.isfinite(X[:, i])
+        r = np.corrcoef(X[ok, i], sv[ok, i])[0, 1] if X[ok, i].std() > 0 else float("nan")
+        print(f"  {cols[i]:<28}{imp[i]:.3f}   r = {r:+.2f}")
     if plot:
         plt.figure(figsize=(9, 6))
         shap.summary_plot(sv, X, feature_names=cols, show=False, max_display=15)

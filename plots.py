@@ -30,6 +30,8 @@ def forecast_fit():
         g = (p.filter(pl.col("compound") == c).group_by("tyre_life").agg(pl.col("r").mean(), pl.len().alias("n"))
               .filter(pl.col("n") >= 30).sort("tyre_life"))
         ax[1].plot(g["tyre_life"], g["r"], color=col, label=c)
+        print(f"średnia reszta PT ({c}), wiek 10-20: {g.filter(pl.col('tyre_life').is_between(10, 20))['r'].mean():+.3f} s, "
+              f"min {g['r'].min():+.2f}, max {g['r'].max():+.2f} s")
     ax[1].axhline(0, color="k", lw=0.8)
     ax[1].set(xlabel="Wiek opony [okrążenia]", ylabel="Średnia reszta [s]")
     ax[1].legend()
@@ -51,6 +53,7 @@ def cliff_curves():
         # przedziały kwantylowe; powtórzone krawędzie (mało różnych predykcji, np. A) scalone, puste pominięte
         idx = np.digitize(q, np.unique(np.quantile(q, np.linspace(0, 1, 9))[1:-1]))
         xs, ys = zip(*[(q[idx == b].mean(), y[idx == b].mean()) for b in np.unique(idx)])
+        print(f"kalibracja {k}: prognozy w przedziałach {min(xs):.3f}-{max(xs):.3f}, obserwowana częstość {min(ys):.3f}-{max(ys):.3f}")
         top = max(top, *xs, *ys)
         ax[1].plot(xs, ys, "o-", label=k)
     ax[0].axhline(y.mean(), color="k", ls=":", label="losowy")
@@ -60,7 +63,7 @@ def cliff_curves():
     s = p["pred_PTWI"].to_numpy()
     ax[2].hist(s[y == 0], bins=30, alpha=0.6, density=True, label="brak klifu", color="#7f8c8d")
     ax[2].hist(s[y == 1], bins=30, alpha=0.6, density=True, label=f"klif <= {CLIFF_HORIZON} okr.", color="#d62728")
-    ax[2].set(xlabel="P (PTWI)")
+    ax[2].set(xlabel="P (PTWI)", ylabel="Gęstość (histogram unormowany)")
     for a in ax:
         a.legend(fontsize=8)
         a.grid(alpha=0.3)

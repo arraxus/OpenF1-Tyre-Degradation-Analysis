@@ -30,13 +30,14 @@ def sensitivity(df):
         ev = label_stints(df, confirm=c).filter("event")
         d = ev["stint_last_age"] - ev["cliff_age"]
         print(f"confirm={c}: klif w {ev.height} stintach, w ogonie {int((d <= c + 1).sum())} "
-              f"({100 * float((d <= c + 1).mean()):.0f}%), mediana wieku {ev['cliff_age'].median()}")
+              f"({100 * float((d <= c + 1).mean()):.0f}%), mediana wieku {ev['cliff_age'].median()}, "
+              f"mediana odległości od końca stintu {d.median()}")
 
 
 def plot_stint_labels(df, st):
-    # do 6 stintów z klifem: najdłuższy na każdej mieszance, potem najdłuższe pozostałe
+    # 6 stintów z klifem (pełna siatka 3x2): najdłuższy na każdej mieszance, potem najdłuższe pozostałe
     ev = st.filter("event").sort("stint_laps", descending=True)
-    cand = [ev.filter(pl.col("compound") == c).row(0, named=True) for c in sorted(ev["compound"].unique())] + ev.head(4).to_dicts()
+    cand = [ev.filter(pl.col("compound") == c).row(0, named=True) for c in sorted(ev["compound"].unique())] + ev.head(6).to_dicts()
     seen, picks = set(), []
     for p in cand:
         if (key := tuple(p[k] for k in G)) not in seen:
@@ -121,7 +122,7 @@ def within_stint_corr(df, cols, dropna=False):
     d = df.select(G + cols + ["lap_time_corr"])
     d = (d.drop_nulls() if dropna else d).with_columns(
         [pl.col(c) - pl.col(c).mean().over(G) for c in cols + ["lap_time_corr"]])
-    return {c: round(float(d.select(pl.corr(c, "lap_time_corr")).item()), 2) for c in cols}
+    return {"n": d.height} | {c: round(float(d.select(pl.corr(c, "lap_time_corr")).item()), 2) for c in cols}
 
 
 if __name__ == "__main__":

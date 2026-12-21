@@ -21,4 +21,12 @@ Pełny log: `data/processed/console_output.txt`. Kolejność kroków:
 - `windows.py`: korekta paliwa, filtry okrążeń, 16 cech telemetrii na okrążenie, otoczenie
 - `features.py`: cechy przyczynowe, etykieta klifu, ramki zadań
 
+## Testy
+```
+python -m pytest tests
+```
+`tests/test_features.py` sprawdza na sztucznych stintach: opóźnienia po wieku opony (luka po SC = brak wartości), brak wpływu przyszłych okrążeń na cechy, bazę z 3 pierwszych okrążeń i odrzucenie stintu z rozrzuconą bazą (`BASE_MAX_SPAN`), start prognozy od znanego `ex_now`, wykrywanie klifu i ramkę ostrzegania.
+
+`tests/test_raw.py` sprawdza pobrany cache `data/raw`: czy każdy plik JSON to lista rekordów z polami, których używa pipeline, czy numery są liczbami i czy daty się parsują. Bez pobranych danych jest pomijany.
+
 Python 3.13+.

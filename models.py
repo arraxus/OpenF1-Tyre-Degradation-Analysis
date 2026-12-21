@@ -53,7 +53,8 @@ def prune_correlated(df_train, cols):
 
 
 def feature_sets(df):
-    tr = chronological_split(df["race_date"].to_numpy(), quiet=True)[-1][0]
+    # korelacje na treningu foldu 1: te wyścigi nie są zbiorem walidacyjnym ani testowym żadnego foldu
+    tr = chronological_split(df["race_date"].to_numpy(), quiet=True)[0][0]
     T = prune_correlated(df[tr], [f"{c}_dstart" for c in STYLE])
     I = prune_correlated(df[tr], ENV[1:])
     A, W = ["tyre_life", "compound_code"], ["track_temp_dstart"]

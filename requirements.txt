@@ -8,3 +8,4 @@ optuna>=4.8.0
 shap>=0.51
 matplotlib
 pyarrow
+pytest
