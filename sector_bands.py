@@ -1,5 +1,8 @@
+# Podrozdział 4.4: cechy sektorowe i pasma prędkości / przyspieszenia z OpenF1.
+# 1) cechy: dołączane do laps_features.parquet po (session_key, driver_number, lap_number), bez zmiany zbioru okrążeń;
+# 2) ocena: zestawy PS, PB, PTS, PT2 na tym samym podziale, strojeniu i bootstrapie co models.py.
 # Uruchomienie: python sector_bands.py [--seed N]
-#   cechy liczone tylko, gdy nie ma jeszcze data/processed/laps_features_c.parquet (potrzebny cache data/raw lub API),
+#   cechy liczone tylko, gdy nie ma data/processed/laps_features_c.parquet albo jest starszy niż laps_features.parquet (potrzebny cache data/raw lub API),
 #   wyniki do data/processed/results_c/
 import json
 import sys
@@ -195,6 +198,7 @@ def build_features(src=FEATURES_FILE, dst=C_FILE):
 
 if __name__ == "__main__":
     seed = int(sys.argv[sys.argv.index("--seed") + 1]) if "--seed" in sys.argv else None
-    if not C_FILE.exists():
+    # po ponownym zbudowaniu laps_features.parquet stare cechy sektorowe są nieaktualne
+    if not C_FILE.exists() or C_FILE.stat().st_mtime < FEATURES_FILE.stat().st_mtime:
         build_features()
     evaluate(C_FILE, OUT, seed)

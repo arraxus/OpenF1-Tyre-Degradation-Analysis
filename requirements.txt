@@ -1,11 +1,12 @@
-numpy
-polars>=1.40.1
-pandas
-requests
-scikit-learn>=1.8.0
-xgboost>=2.1.4
-optuna>=4.8.0
-shap>=0.51
-matplotlib
-pyarrow
-pytest
+# wersje, na których policzono wyniki w pracy (Python 3.13.11, Windows); inne XGBoost/Optuna przesuwają MAE do ok. 0,01 s
+numpy==2.4.4
+polars==1.40.1
+pandas==3.0.2
+pyarrow==24.0.0
+requests==2.33.1
+scikit-learn==1.8.0
+xgboost==2.1.4
+optuna==4.8.0
+shap==0.51.0
+matplotlib==3.10.9
+pytest==9.2.0

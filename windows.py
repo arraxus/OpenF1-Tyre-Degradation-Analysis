@@ -1,4 +1,3 @@
-import bisect
 from datetime import timedelta
 import polars as pl
 from config import (FUEL_START_KG, FUEL_LOSS_S, SC_PRE_LAPS, SC_BUFFER_LAPS, PIT_BUFFER_LAPS, YELLOW_MAX_S,
@@ -141,15 +140,11 @@ def get_bad_laps(stints, rc, pit, laps, weather, slow):
 
 
 def assign_lap(samples, laps):
-    # numer okrążenia każdej próbki: wyszukiwanie binarne po starcie okrążenia
-    b = laps.select("lap_number", pl.col("date_start").str.to_datetime(format=TS_FORMAT, strict=False).alias("t")).drop_nulls().sort("t")
-    starts, nums = b["t"].to_list(), b["lap_number"].to_list()
-
-    def find(ts):
-        i = bisect.bisect_right(starts, ts) - 1
-        return nums[i] if i >= 0 else None
-
-    return samples.with_columns(pl.col("ts").map_elements(find, return_dtype=pl.Int32).alias("lap_number"))
+    # numer okrążenia każdej próbki: ostatni start okrążenia <= czas próbki (próbka równa startowi = nowe okrążenie);
+    # próbka sprzed pierwszego startu lub bez czasu = brak numeru; wynik posortowany po ts
+    starts = (laps.select(pl.col("lap_number").cast(pl.Int32), pl.col("date_start").str.to_datetime(format=TS_FORMAT, strict=False).alias("t"))
+              .drop_nulls().sort("t", maintain_order=True))
+    return samples.sort("ts", maintain_order=True).join_asof(starts, left_on="ts", right_on="t", strategy="backward").drop("t")
 
 
 def stint_info(stints, last_lap):

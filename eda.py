@@ -1,8 +1,8 @@
 import numpy as np
 import polars as pl
 import matplotlib.pyplot as plt
-from config import PROC, FEATURES_FILE, CLIFF_WARMUP_LAPS, FUEL_LOSS_S
-from features import G, STYLE, fit_cliff, label_stints
+from config import PROC, FEATURES_FILE, CLIFF_WARMUP_LAPS, FUEL_LOSS_S, FORECAST_HORIZONS, CLIFF_HORIZON
+from features import G, STYLE, LAGS, ENV, fit_cliff, label_stints, make_forecast_frame, make_cliff_frame
 
 COL = {"SOFT": "#e74c3c", "MEDIUM": "#f39c12", "HARD": "#7f8c8d"}
 
@@ -125,6 +125,24 @@ def within_stint_corr(df, cols, dropna=False):
     return {"n": d.height} | {c: round(float(d.select(pl.corr(c, "lap_time_corr")).item()), 2) for c in cols}
 
 
+def missing_rates(df):
+    # odsetek braków w macierzy cech na wierszach, które trafiają do modeli (zadanie 1 i 2) -> diag_missing.csv
+    frames = {f"prognoza h={h}": make_forecast_frame(df, h) for h in FORECAST_HORIZONS} | {"klif": make_cliff_frame(df, CLIFF_HORIZON)}
+    cols, rows = ["ex_now"] + LAGS + [f"{c}_dstart" for c in STYLE] + ENV, []
+    for name, d in frames.items():
+        gp = d.group_by("gp_name").agg(pl.col(cols).is_null().mean() * 100)
+        for c in cols:
+            top = gp.sort(c, "gp_name", descending=[True, False]).row(0, named=True)
+            rows.append({"ramka": name, "wiersze": d.height, "cecha": c, "braki_%": round(100 * d[c].is_null().mean(), 2),
+                         "max_GP_%": round(top[c], 2), "GP": top["gp_name"] if top[c] > 0 else None})
+        any_lag = d.select(pl.any_horizontal(pl.col(LAGS).is_null()).mean()).item()
+        print(f"{name}: wiersze z brakiem co najmniej jednego opóźnienia ex_lag1-3: {100 * any_lag:.1f}%")
+    t = pl.DataFrame(rows, infer_schema_length=None)
+    t.write_csv(PROC / "diag_missing.csv")
+    with pl.Config(tbl_rows=200, tbl_width_chars=120):
+        print("braki w macierzy cech (tylko cechy z brakami):", t.filter(pl.col("braki_%") > 0))
+
+
 if __name__ == "__main__":
     df = pl.read_parquet(FEATURES_FILE)
     st = stints(df)
@@ -138,6 +156,7 @@ if __name__ == "__main__":
     kaplan_meier(st)
     degradation(df)
     negative_excess(df)
+    missing_rates(df)
     # speed_mean * czas = długość toru: jeśli stała, speed_mean to przekształcony czas okrążenia
     dist = df.with_columns((pl.col("speed_mean") / 3.6 * (pl.col("lap_time_corr") + pl.col("fuel_mass_kg") * FUEL_LOSS_S)).alias("d"))
     print(dist.group_by("gp_name", maintain_order=True).agg((100 * pl.col("d").std() / pl.col("d").mean()).round(2).alias("CV_dystansu_%")))

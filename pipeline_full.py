@@ -1,6 +1,7 @@
+import sys
 import polars as pl
 from config import PROC, FEATURES_FILE, YEAR, MIN_LAP_COVERAGE, MAX_NONSLICK_SHARE
-from data_download import get_race_sessions, get_drivers, get_laps, get_race_control
+from data_download import ApiError, get_race_sessions, get_drivers, get_laps, get_race_control
 from features import G, COMPOUNDS, build_feature_matrix
 from windows import process_driver, sc_intervals, neutral_laps, lap_runs, DIAG
 
@@ -42,7 +43,7 @@ def final_table(d, sessions, features):
 
 
 def run_pipeline():
-    skipped, all_laps = [], []
+    skipped, all_laps, failed = [], [], []
     sessions = (get_race_sessions(YEAR).filter(~pl.col("is_cancelled"))
                 .with_columns(pl.col("location").alias("gp_name"), pl.col("date_start").str.slice(0, 10).alias("race_date")))
     for s in sessions.iter_rows(named=True):
@@ -68,7 +69,13 @@ def run_pipeline():
             dn, name = d["driver_number"], d["name_acronym"]
             try:
                 w = process_driver(sk, dn, rc, n_laps, slow)
+            except ApiError as e:
+                DIAG[-1]["status"] = "awaria API"
+                failed.append(f"{s['gp_name']} {name}: {e}")
+                print(f"  {name}: awaria API: {e}")
+                continue
             except Exception as e:
+                DIAG[-1]["status"] = f"błąd {type(e).__name__}"
                 print(f"  {name}: błąd {e}")
                 continue
             if w.is_empty():
@@ -79,6 +86,8 @@ def run_pipeline():
             print(f"  {name}: {w.height} okrążeń")
 
     d = rejection_table(sessions)
+    if failed:  # niepełne dane nie nadpisują parquet; pobrane pliki są w cache, więc kolejny przebieg dociąga tylko braki
+        sys.exit("\nAWARIE API, zbiór niepełny, nie zapisuję parquet. Uruchom ponownie:\n  " + "\n  ".join(failed))
     raw = pl.concat(all_laps, how="diagonal")
     # mokry wyścig: za dużo okrążeń na oponach nie-slick
     wet = (raw.group_by("session_key", "gp_name").agg((~pl.col("compound").is_in(list(COMPOUNDS))).mean().alias("udzial"))

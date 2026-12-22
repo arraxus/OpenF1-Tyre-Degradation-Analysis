@@ -52,7 +52,7 @@ N_SPLITS = 3
 RANDOM_STATE = 42
 OPTUNA_TRIALS = 50
 FORECAST_HORIZONS = (1, 3, 5)
-FORECAST_H_MAIN = 3        # horyzont do SHAP i symulacji
+FORECAST_H_MAIN = 3        # horyzont do SHAP i odtworzenia stintów
 CLIFF_HORIZON = 5          # alarm = klif w ciągu tylu okrążeń
 CLIFF_MIN_POS = 10         # fold strojenia z mniejszą liczbą pozytywnych w teście odpada
 ALARM_MAX_FA = 0.05        # drugi próg alarmu: najwyżej 5 fałszywych alarmów na 100 okrążeń bez klifu (foldy strojenia)

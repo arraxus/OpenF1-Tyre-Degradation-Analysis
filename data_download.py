@@ -9,29 +9,58 @@ _limiter = RateLimiter(API_RATE_LIMIT_PER_SECOND, API_RATE_LIMIT_PER_MINUTE)
 TS_FORMAT = "%Y-%m-%dT%H:%M:%S%.f+00:00"
 
 
+MAX_TRIES = 5
+
+
+class ApiError(RuntimeError):
+    """OpenF1 nie odpowiedziało poprawnie: to awaria, a nie brak danych."""
+
+
+def retry_after(r):
+    # Retry-After bywa datą albo go nie ma; wtedy pełna minuta (limit API jest liczony na minutę)
+    try:
+        return int(r.headers.get("Retry-After", 60))
+    except ValueError:
+        return 60
+
+
+def save_cache(cache, data):
+    # zapis przez plik tymczasowy: przerwany przebieg nie zostawia uciętego JSON-a
+    tmp = cache.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(cache)
+
+
 def get(endpoint, params):
-    # zapytanie z cache w data/raw; przy błędzie [] i nic nie trafia do cache
+    # zapytanie z cache w data/raw; 404 = API nie ma rekordów (np. kierowca bez pit-stopu) -> [];
+    # 429, 5xx, timeout, DNS, ucięty JSON -> ponowienie, po MAX_TRIES próbach ApiError; inne 4xx -> ApiError od razu
     key = "_".join([endpoint] + [f"{k}-{v}" for k, v in sorted(params.items())])
     cache = RAW / f"{key}.json"
     if cache.exists():
         return json.loads(cache.read_text(encoding="utf-8"))
-    for _ in range(5):
+    for attempt in range(1, MAX_TRIES + 1):
         _limiter.wait()
+        wait = 2 ** attempt
         try:
             r = requests.get(f"{BASE}/{endpoint}", params=params, timeout=30)
+            if r.status_code == 404:
+                save_cache(cache, [])
+                return []
+            if r.status_code == 200:
+                data = r.json()
+                save_cache(cache, data)
+                return data
+            err = f"HTTP {r.status_code}"
             if r.status_code == 429:
-                wait = int(r.headers.get("Retry-After", 60))
-                print(f"429, czekam {wait}s")
-                time.sleep(wait)
-                continue
-            r.raise_for_status()
-            data = r.json()
+                wait = retry_after(r)
+            elif r.status_code < 500:
+                raise ApiError(f"{endpoint} {params}: {err}")
         except (requests.RequestException, ValueError) as e:
-            print(f"błąd {endpoint} {params}: {e}")
-            return []
-        cache.write_text(json.dumps(data), encoding="utf-8")
-        return data
-    return []
+            err = f"{type(e).__name__}: {e}"
+        print(f"próba {attempt}/{MAX_TRIES} nieudana, {endpoint} {params}: {err}")
+        if attempt < MAX_TRIES:
+            time.sleep(wait)
+    raise ApiError(f"{endpoint} {params}: {MAX_TRIES} nieudanych prób, ostatni błąd {err}")
 
 
 def with_ts(df, col="date"):

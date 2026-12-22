@@ -2,9 +2,12 @@
 # każdy wariant: przebudowa cech i etykiet z tego samego zbioru okrążeń, strojenie i ocena jak w models.py
 import numpy as np
 import polars as pl
+import xgboost as xgb
+from sklearn.metrics import mean_absolute_error
 import features as F
 import models as M
-from config import PROC, FEATURES_FILE, FUEL_START_KG, FUEL_LOSS_S, START_LAPS, BASE_FIRST, BASE_AGG, FORECAST_H_MAIN, CLIFF_HORIZON
+from config import (PROC, FEATURES_FILE, FUEL_START_KG, FUEL_LOSS_S, START_LAPS, BASE_FIRST, BASE_AGG, FORECAST_H_MAIN,
+                    FORECAST_HORIZONS, CLIFF_HORIZON)
 from features import G, make_forecast_frame, make_cliff_frame
 
 # zaplanowany dystans wyścigu 2025 [km] (oficjalne dane FIA/F1, zaokrąglone); ładunek paliwa skalowany dystansem do 305 km
@@ -12,6 +15,26 @@ DIST_KM = {"Shanghai": 305.1, "Suzuka": 307.5, "Sakhir": 308.2, "Jeddah": 308.5,
            "Barcelona": 307.2, "Montréal": 305.3, "Spielberg": 306.5, "Spa-Francorchamps": 308.1, "Budapest": 306.6,
            "Zandvoort": 306.6, "Monza": 306.7, "Baku": 306.0, "Marina Bay": 306.1, "Austin": 308.4, "Mexico City": 305.4,
            "São Paulo": 305.9, "Las Vegas": 310.0, "Lusail": 308.6, "Yas Island": 306.2}
+# mieszanki Pirelli 2025 jako (HARD, MEDIUM, SOFT), numer = C1 (najtwardsza) .. C6 (najmiększa); źródła przy grupach:
+PIRELLI = {
+    # scuderiafans.com/pirelli-reveals-tire-compounds-for-first-five-races-of-2025-f1-season (komunikat Pirelli)
+    "Shanghai": (2, 3, 4), "Suzuka": (1, 2, 3), "Sakhir": (1, 2, 3), "Jeddah": (3, 4, 5),
+    # press.pirelli.com/the-c6-to-make-its-debut-in-imola
+    "Imola": (4, 5, 6),
+    # press.pirelli.com/from-monaco-to-montreal-all-the-compounds-in-play
+    "Monaco": (4, 5, 6), "Barcelona": (1, 2, 3), "Montréal": (4, 5, 6),
+    # press.pirelli.com/both-new-and-familiar-for-spielberg-to-budapest (Spa: pominięta C2)
+    "Spielberg": (3, 4, 5), "Spa-Francorchamps": (1, 3, 4), "Budapest": (3, 4, 5),
+    # press.pirelli.com/changes-and-status-quo-when-it-comes-to-compound-choices-for-the-rest-of-the-season0
+    # (Austin: pominięta C2, Meksyk: pominięta C3)
+    "Zandvoort": (2, 3, 4), "Monza": (3, 4, 5), "Baku": (4, 5, 6), "Marina Bay": (3, 4, 5), "Austin": (1, 3, 4),
+    "Mexico City": (2, 4, 5), "São Paulo": (2, 3, 4), "Las Vegas": (3, 4, 5), "Lusail": (1, 2, 3), "Yas Island": (3, 4, 5)}
+# długość okrążenia [km], źródło: sport.sky.it/formula-1/f1-circuiti-2025-caratteristiche
+TRACK_KM = {"Shanghai": 5.451, "Suzuka": 5.807, "Sakhir": 5.412, "Jeddah": 6.174, "Imola": 4.909, "Monaco": 3.337,
+            "Barcelona": 4.657, "Montréal": 4.361, "Spielberg": 4.318, "Spa-Francorchamps": 7.004, "Budapest": 4.381,
+            "Zandvoort": 4.259, "Monza": 5.793, "Baku": 6.003, "Marina Bay": 4.940, "Austin": 5.513, "Mexico City": 4.304,
+            "São Paulo": 4.309, "Las Vegas": 6.201, "Lusail": 5.419, "Yas Island": 5.281}
+CHECK_SEEDS = (42, 1, 2)   # ziarna samplera Optuny, te same co w sector_bands.py
 DEFAULT_BASE = dict(first=BASE_FIRST, last=START_LAPS, agg=BASE_AGG)
 COMMON_POS = 4          # najpóźniej zaczynająca się baza (2-4 i 1-4) daje ex_now od 5. zachowanego okrążenia
 ROWS, STINTS = [], []
@@ -113,6 +136,65 @@ def row(name, grupa, opis, st, n_f=None, rf=None, df_=None, rc=None, alarm=None)
     pl.DataFrame(STINTS).write_csv(PROC / "sensitivity_stints.csv")
 
 
+# --- testy dodatkowe: cel jako przyrost, mieszanka bezwzględna i długość toru, bootstrap po wyścigach ---
+
+def add_track_info(df):
+    assert set(df["gp_name"].unique()) <= set(PIRELLI) & set(TRACK_KM), "brak mieszanek albo długości toru dla któregoś GP"
+    pos = {"HARD": 0, "MEDIUM": 1, "SOFT": 2}
+    c = [PIRELLI[g][pos[k]] for g, k in zip(df["gp_name"], df["compound"])]
+    return df.with_columns(pl.Series("compound_abs", c, dtype=pl.Int8),
+                           pl.col("gp_name").replace_strict(TRACK_KM, return_dtype=pl.Float64).alias("track_km"))
+
+
+def fit_xgb(X, y, splits, seed):
+    # strojenie i model końcowy jak w models.evaluate_forecast
+    tr, te = splits[-1]
+    hp, _ = M.tune(lambda t: float(np.mean([mean_absolute_error(y[b], xgb.XGBRegressor(**M.space(t, 5), **M.REG).fit(X[a], y[a]).predict(X[b]))
+                                            for a, b in splits[:-1]])), "minimize", seed)
+    return xgb.XGBRegressor(**hp, **M.REG).fit(X[tr], y[tr]).predict(X[te])
+
+
+CHECK_DIFFS = [  # (test, model odniesienia, model porównywany)
+    ("główne", "persystencja", "P"), ("główne", "P", "PT"),
+    ("przyrost", "persystencja", "P przyrost"), ("przyrost", "P przyrost", "PT przyrost"),
+    ("przyrost", "P", "P przyrost"), ("przyrost", "PT", "PT przyrost"),
+    ("mieszanka i tor", "A", "A+C"), ("mieszanka i tor", "A", "A+CL"), ("mieszanka i tor", "P", "P+C"), ("mieszanka i tor", "P", "P+CL"),
+    ("mieszanka i tor", "PT", "PT+CL"), ("mieszanka i tor", "P+C", "PT+C"), ("mieszanka i tor", "P+CL", "PT+CL")]
+
+
+def extra_checks(horizons=FORECAST_HORIZONS, seeds=CHECK_SEEDS):
+    # +C: numer mieszanki C1-C6, +CL: numer mieszanki i długość toru; "przyrost": cel = target_f - ex_now, a do prognozy
+    # wraca ex_now, więc MAE jest w sekundach i na tej samej skali co dla poziomu
+    df, maes, diffs, races = add_track_info(pl.read_parquet(FEATURES_FILE)).sort(M.SORT), [], [], []
+    for h in horizons:
+        dh = make_forecast_frame(df, h).sort(M.SORT)
+        splits = M.chronological_split(dh["race_date"].to_numpy(), quiet=True)
+        tr, te = splits[-1]
+        y, ex = dh["target_f"].to_numpy().astype(np.float32), dh["ex_now"].to_numpy().astype(np.float32)
+        fs, gp = M.feature_sets(dh), dh[te]["gp_name"].to_numpy()
+        C, CL = ["compound_abs"], ["compound_abs", "track_km"]
+        sets = {k + s: fs[k] + add for k in ("A", "P", "PT") for s, add in (("", []), ("+C", C), ("+CL", CL))}
+        for seed in seeds:
+            Xs = {k: dh.select(c).to_numpy().astype(np.float32) for k, c in sets.items()}
+            preds = {"persystencja": M.persistence(dh, y, tr, te)} | {k: fit_xgb(X, y, splits, seed) for k, X in Xs.items()}
+            preds |= {f"{k} przyrost": ex[te] + fit_xgb(Xs[k], y - ex, splits, seed) for k in ("P", "PT")}
+            mae = {k: mean_absolute_error(y[te], p) for k, p in preds.items()}
+            maes += [dict(h=h, ziarno=seed, model=k, mae=m) for k, m in mae.items()]
+            bs, br = [M.boot(dh[te], y[te], preds, {"mae": mean_absolute_error}, by=by) for by in (G, ["race_date"])]
+            per_gp = {k: {g: mean_absolute_error(y[te][gp == g], p[gp == g]) for g in np.unique(gp)} for k, p in preds.items()}
+            print(f"\nTESTY DODATKOWE h={h}, ziarno {seed} (różnica MAE, ujemna = lepszy pierwszy; 95% CI po stintach | po {len(np.unique(gp))} wyścigach)")
+            for test, a, c in CHECK_DIFFS:
+                (lo, hi), (rl, rh) = [M.ci(b[c]["mae"] - b[a]["mae"]) for b in (bs, br)]
+                d_gp = {g: per_gp[c][g] - per_gp[a][g] for g in per_gp[a]}
+                better = sum(v < 0 for v in d_gp.values())
+                diffs.append(dict(test=test, h=h, ziarno=seed, roznica=f"{c} - {a}", dmae=mae[c] - mae[a], stint_lo=lo, stint_hi=hi,
+                                  wyscig_lo=rl, wyscig_hi=rh, lepszy_w_gp=better, liczba_gp=len(d_gp)))
+                races += [dict(test=test, h=h, ziarno=seed, roznica=f"{c} - {a}", gp=g, dmae=v) for g, v in d_gp.items()]
+                print(f"  {test:<16}{f'{c} - {a}':<28}{mae[c] - mae[a]:+.3f} [{lo:+.3f}; {hi:+.3f}] | [{rl:+.3f}; {rh:+.3f}], lepszy w {better}/{len(d_gp)} GP")
+            for rows, nm in [(maes, "mae"), (diffs, "diffs"), (races, "by_race")]:
+                pl.DataFrame(rows).write_csv(PROC / f"sensitivity_checks_{nm}.csv")
+
+
 def main():
     raw = load_raw()
     print(f"Okrążeń: {raw.height}")
@@ -166,6 +248,7 @@ def main():
                      (M.DIFF_C, "sensitivity_cliff_diffs"), (M.ALARM, "sensitivity_cliff_alarm"), (M.HYPER, "sensitivity_hyperparams")]:
         pl.DataFrame(rows).write_csv(PROC / f"{nm}.csv")
     print(f"Zapisano: {PROC / 'sensitivity.csv'}")
+    extra_checks()
 
 
 if __name__ == "__main__":

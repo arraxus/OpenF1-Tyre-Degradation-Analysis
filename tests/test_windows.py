@@ -1,8 +1,10 @@
 # testy windows.py na sztucznych danych: paliwo, przedziały SC/VSC, żółte flagi, deszcz, neutralizacja po tempie,
 # przypisanie próbek do okrążeń, agregacja telemetrii, wiek opony, pogoda i ruch na okrążenie
+import bisect
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+import numpy as np
 import polars as pl
 import pytest
 
@@ -264,3 +266,20 @@ def test_lap_environment_without_weather_or_intervals(monkeypatch):
     monkeypatch.setattr(W, "get_intervals", lambda sk, dn: pl.DataFrame())
     out = W.lap_environment(1, 44, laps, pl.DataFrame())
     assert out.height == 2 and out["track_temp"].null_count() == 2 and out["gap_ahead"].null_count() == 2
+
+
+def test_assign_lap_matches_bisect_reference():
+    # wersja odniesienia: wyszukiwanie binarne próbka po próbce; losowe próbki, granice okrążeń, braki, powtórzony start
+    rng = np.random.default_rng(0)
+    starts = [T0 + timedelta(seconds=90 * i) for i in range(20)]
+    laps = laps_df(starts, [90.0] * 20).with_columns(
+        pl.when(pl.col("lap_number") == 7).then(None).when(pl.col("lap_number") == 12).then(pl.lit(iso(starts[10])))
+        .otherwise(pl.col("date_start")).alias("date_start"))
+    ts = [T0 + timedelta(microseconds=int(u)) for u in rng.integers(-60e6, 1900e6, 5000)] + starts
+    ts += [t - timedelta(microseconds=1) for t in starts] + [None] * 5
+    ts = [ts[i] for i in rng.permutation(len(ts))]
+    ok = sorted((datetime.fromisoformat(d).replace(tzinfo=None), n) for n, d in zip(laps["lap_number"], laps["date_start"]) if d)
+    find = lambda t: (lambda i: ok[i][1] if i >= 0 else None)(bisect.bisect_right([s for s, _ in ok], t) - 1) if t else None
+    out = W.assign_lap(pl.DataFrame({"ts": ts}, schema={"ts": pl.Datetime("us")}).with_row_index(), laps)
+    assert out.height == len(ts) and out.schema["lap_number"] == pl.Int32
+    assert out.sort("index")["lap_number"].to_list() == [find(t) for t in ts]

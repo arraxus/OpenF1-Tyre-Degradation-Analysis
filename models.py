@@ -72,15 +72,15 @@ def space(t, max_depth):
             "reg_alpha": t.suggest_float("reg_alpha", 1e-4, 10, log=True), "reg_lambda": t.suggest_float("reg_lambda", 1, 50, log=True)}
 
 
-def tune(score, direction):
-    study = optuna.create_study(direction=direction, sampler=optuna.samplers.TPESampler(seed=RANDOM_STATE))
+def tune(score, direction, seed=RANDOM_STATE):
+    study = optuna.create_study(direction=direction, sampler=optuna.samplers.TPESampler(seed=seed))
     study.optimize(score, n_trials=OPTUNA_TRIALS)
     return study.best_params, study.best_value
 
 
-def boot(df_te, y_te, preds, metrics):
-    # bootstrap po stintach (okrążenia stintu są zależne); wszystkie modele na tych samych próbach
-    codes = df_te.select(pl.struct(G).rank("dense")).to_series().to_numpy() - 1
+def boot(df_te, y_te, preds, metrics, by=G):
+    # bootstrap po stintach (okrążenia stintu są zależne) albo po innych grupach, np. wyścigach; wszystkie modele na tych samych próbach
+    codes = df_te.select(pl.struct(by).rank("dense")).to_series().to_numpy() - 1
     order, bounds = np.argsort(codes, kind="stable"), np.r_[0, np.cumsum(np.bincount(codes))]
     rng, n = np.random.default_rng(RANDOM_STATE), len(bounds) - 1
     res = {k: {m: [] for m in metrics} for k in preds}
